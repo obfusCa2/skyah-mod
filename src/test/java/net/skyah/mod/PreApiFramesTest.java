@@ -21,6 +21,10 @@ class PreApiFramesTest {
         // A custom url is used as it is.
         assertEquals("wss://example.org/ws/test/flips", FreeMode.feedUrl("wss://example.org/ws/test/flips", false, false));
         assertNull(FreeMode.feedUrl(null, false, false));
+        assertTrue(FreeMode.hasFreeTwin(keyed));
+        assertTrue(FreeMode.hasFreeTwin("ws://localhost:8092/ws/v1/flips?x=1"));
+        assertFalse(FreeMode.hasFreeTwin("wss://example.org/ws/test/flips"));
+        assertFalse(FreeMode.hasFreeTwin(null));
     }
 
     @Test
@@ -50,7 +54,7 @@ class PreApiFramesTest {
 
     @Test
     void controlFramesByType() {
-        assertEquals("free", FlipsSocket.frameType("{\"type\":\"free\",\"delay_s\":60,\"key_url\":\"https://skyah.net/api#api-keys\"}"));
+        assertEquals("free", FlipsSocket.frameType("{\"type\":\"free\",\"delay_s\":60,\"key_url\":\"https://skyah.net/mod#api-keys\"}"));
         assertEquals("ah_on", FlipsSocket.frameType("{\"type\": \"ah_on\"}"));
         assertEquals("key", FlipsSocket.frameType("{\"type\":\"key\",\"permanent\":true}"));
         assertNull(FlipsSocket.frameType("{\"auction_id\":\"abc\",\"name\":\"Say \\\"type\\\" here\",\"price\":5}"));
@@ -62,7 +66,7 @@ class PreApiFramesTest {
         assertFalse(FlipsSocket.ignored("bz_on"));
         assertFalse(FlipsSocket.ignored(null));
         // Control frames are never deals.
-        assertNull(Flip.parse("{\"type\":\"free\",\"delay_s\":60,\"key_url\":\"https://skyah.net/api#api-keys\"}"));
+        assertNull(Flip.parse("{\"type\":\"free\",\"delay_s\":60,\"key_url\":\"https://skyah.net/mod#api-keys\"}"));
         assertNull(Flip.parse("{\"type\":\"ah_on\"}"));
     }
 

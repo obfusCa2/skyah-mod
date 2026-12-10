@@ -1,12 +1,11 @@
 package net.skyah.mod;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
-/** A button that cycles through values: left click goes forward, right
- *  click goes one step back. */
 final class StepButton extends Button.Plain {
     private final Runnable back;
 
@@ -17,7 +16,7 @@ final class StepButton extends Button.Plain {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent e, boolean doubleClick) {
-        if (e.button() == 1 && back != null && this.active && this.visible && this.isMouseOver(e.x(), e.y())) {
+        if (e.button() == InputConstants.MOUSE_BUTTON_RIGHT && back != null && this.active && this.visible && this.isMouseOver(e.x(), e.y())) {
             this.playDownSound(Minecraft.getInstance().getSoundManager());
             back.run();
             return true;

@@ -1,5 +1,6 @@
 package net.skyah.mod;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -8,13 +9,9 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
-/** Edit mode for the panels the mod draws (Settings > Panels, /skyah panels): every panel with a frame and
- *  its name, drag to move, mouse wheel or - / + to resize, a switch to show or hide it, Reset for the
- *  selected panel and for all. Changes apply at once; Done (or Esc) saves them. The auction menu is drawn
- *  as an outline, so the deal panel's place next to it can be judged. */
 public class SkyAhPanelsScreen extends Screen {
     private static final int WHITE = 0xFFFFFFFF;
-    /** Size of the auction menu the deal panel sits next to (6 rows). */
+
     private static final int CHEST_W = 176;
     private static final int CHEST_H = 114 + 6 * 18;
 
@@ -22,7 +19,10 @@ public class SkyAhPanelsScreen extends Screen {
     private final Flip sample;
     private String selected = PanelLayout.IDS.get(0);
     private String dragging = null;
-    /** Where the panel was grabbed, in panel units from its corner. */
+    private PanelLayout.Corner resizingCorner = PanelLayout.Corner.NONE;
+    private double resizeAnchorX;
+    private double resizeAnchorY;
+
     private int grabX;
     private int grabY;
     private Button shownButton;
@@ -51,8 +51,9 @@ public class SkyAhPanelsScreen extends Screen {
         return McCompat.guiScale(this.minecraft);
     }
 
-    /** One panel as drawn now: its scale, size and corner in panel units. */
-    private record Drawn(String id, float sc, int x, int y, int w, int h, SkyAhPanel.Content content) {
+    private record Drawn(String id, float sc, int x, int y, int w, int h,
+                         SkyAhPanel.Content dealContent, SkyAhRelistPanel.View relistView,
+                         SkyAhSessionHud.View sessionView) {
         int left() {
             return (int) Math.floor(x * sc);
         }
@@ -72,18 +73,36 @@ public class SkyAhPanelsScreen extends Screen {
         boolean hit(double mx, double my) {
             return mx >= left() && mx < right() && my >= top() && my < bottom();
         }
+
+        boolean hitOrCorner(double mx, double my) {
+            return hit(mx, my) || PanelLayout.cornerAt(mx, my, left(), top(), right(), bottom()) != PanelLayout.Corner.NONE;
+        }
     }
 
     private Drawn drawn(String id) {
         PanelLayout.Place p = place(id);
         float sc = PanelScale.effective(p.scale, guiScale());
-        // Only the deal panel exists today; a new panel adds its size and default place here.
+        if (PanelLayout.RELIST.equals(id)) {
+            SkyAhRelistPanel.View v = SkyAhRelistPanel.sampleView(this.font);
+            int w = SkyAhRelistPanel.W;
+            int[] def = PanelLayout.relistDefault(this.width, this.height, 6, sc, w);
+            int[] at = PanelLayout.place(p, PanelLayout.units(this.width, sc), PanelLayout.units(this.height, sc),
+                    w, v.h(), def[0], def[1]);
+            return new Drawn(id, sc, at[0], at[1], w, v.h(), null, v, null);
+        }
+        if (PanelLayout.SESSION.equals(id)) {
+            SkyAhSessionHud.View v = SkyAhSessionHud.sampleView(this.font);
+            int[] def = PanelLayout.sessionDefault();
+            int[] at = PanelLayout.place(p, PanelLayout.units(this.width, sc), PanelLayout.units(this.height, sc),
+                    v.w(), v.h(), def[0], def[1]);
+            return new Drawn(id, sc, at[0], at[1], v.w(), v.h(), null, null, v);
+        }
         SkyAhPanel.Content c = SkyAhPanel.content(this.font, sample, System.currentTimeMillis());
         int w = SkyAhPanel.W;
         int[] def = PanelLayout.dealDefault(this.width, this.height, 6, sc, w);
         int[] at = PanelLayout.place(p, PanelLayout.units(this.width, sc), PanelLayout.units(this.height, sc),
                 w, c.h(), def[0], def[1]);
-        return new Drawn(id, sc, at[0], at[1], w, c.h(), c);
+        return new Drawn(id, sc, at[0], at[1], w, c.h(), c, null, null);
     }
 
     @Override
@@ -98,9 +117,8 @@ public class SkyAhPanelsScreen extends Screen {
         }
         int x = (this.width - total) / 2;
         shownButton = add(x, y, widths[0], h, shownLabel(),
-                "Shows or hides this panel. A hidden panel stays here, dimmed, so it can be shown again.", b -> {
-                    PanelLayout.Place p = edit(selected);
-                    p.shown = !p.shown;
+                "Shows or hides this panel (synced with Tools). A hidden panel stays here, dimmed, so it can be shown again.", b -> {
+                    cfg().setPanelShown(selected, !cfg().isPanelShown(selected));
                     update();
                 });
         x += widths[0] + gap;
@@ -113,12 +131,15 @@ public class SkyAhPanelsScreen extends Screen {
         add(x, y, widths[3], h, Component.literal("Reset"), "Puts this panel back to its default place and size, shown.",
                 b -> {
                     cfg().panels.remove(selected);
+                    cfg().setPanelShown(selected, true);
                     update();
                 });
         x += widths[3] + gap;
         add(x, y, widths[4], h, Component.literal("Reset all"), "Puts every panel back to its default place and size.",
                 b -> {
                     cfg().panels.clear();
+                    cfg().relistPanel = true;
+                    cfg().sessionHud = false;
                     update();
                 });
         x += widths[4] + gap;
@@ -135,10 +156,9 @@ public class SkyAhPanelsScreen extends Screen {
     }
 
     private Component shownLabel() {
-        return SkyAhScreen.onOff("Shown", place(selected).shown);
+        return SkyAhScreen.onOff("Shown", cfg().isPanelShown(selected));
     }
 
-    /** Button labels and states after a change. */
     private void update() {
         if (shownButton == null) {
             return;
@@ -155,13 +175,12 @@ public class SkyAhPanelsScreen extends Screen {
         update();
     }
 
-    /** The panel under the mouse, the selected one first when they overlap; null for none. */
     private String panelAt(double mx, double my) {
-        if (drawn(selected).hit(mx, my)) {
+        if (drawn(selected).hitOrCorner(mx, my)) {
             return selected;
         }
         for (String id : PanelLayout.IDS) {
-            if (drawn(id).hit(mx, my)) {
+            if (drawn(id).hitOrCorner(mx, my)) {
                 return id;
             }
         }
@@ -173,15 +192,24 @@ public class SkyAhPanelsScreen extends Screen {
         if (super.mouseClicked(e, doubleClick)) {
             return true;
         }
-        String id = e.button() == 0 ? panelAt(e.x(), e.y()) : null;
+        String id = (e.button() == InputConstants.MOUSE_BUTTON_LEFT || e.button() == InputConstants.MOUSE_BUTTON_RIGHT)
+                ? panelAt(e.x(), e.y()) : null;
         if (id == null) {
             return false;
         }
         selected = id;
         Drawn d = drawn(id);
         dragging = id;
-        grabX = (int) Math.floor(e.x() / d.sc()) - d.x();
-        grabY = (int) Math.floor(e.y() / d.sc()) - d.y();
+        PanelLayout.Corner corner = PanelLayout.cornerAt(e.x(), e.y(), d.left(), d.top(), d.right(), d.bottom());
+        if (corner != PanelLayout.Corner.NONE) {
+            resizingCorner = corner;
+            resizeAnchorX = corner.anchorLeft() ? d.left() : d.right();
+            resizeAnchorY = corner.anchorTop() ? d.top() : d.bottom();
+        } else {
+            resizingCorner = PanelLayout.Corner.NONE;
+            grabX = (int) Math.floor(e.x() / d.sc()) - d.x();
+            grabY = (int) Math.floor(e.y() / d.sc()) - d.y();
+        }
         update();
         return true;
     }
@@ -192,6 +220,12 @@ public class SkyAhPanelsScreen extends Screen {
             return super.mouseDragged(e, dx, dy);
         }
         Drawn d = drawn(dragging);
+        if (resizingCorner != PanelLayout.Corner.NONE) {
+            PanelLayout.resizeFromCorner(edit(dragging), resizingCorner, e.x(), e.y(),
+                    resizeAnchorX, resizeAnchorY, this.width, this.height, d.w(), d.h(), guiScale());
+            update();
+            return true;
+        }
         int x = (int) Math.floor(e.x() / d.sc()) - grabX;
         int y = (int) Math.floor(e.y() / d.sc()) - grabY;
         PanelLayout.moveTo(edit(dragging), x, y, PanelLayout.units(this.width, d.sc()),
@@ -203,6 +237,7 @@ public class SkyAhPanelsScreen extends Screen {
     public boolean mouseReleased(MouseButtonEvent e) {
         if (dragging != null) {
             dragging = null;
+            resizingCorner = PanelLayout.Corner.NONE;
             return true;
         }
         return super.mouseReleased(e);
@@ -233,7 +268,7 @@ public class SkyAhPanelsScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
         super.extractRenderState(g, mouseX, mouseY, delta);
-        // The auction menu as an outline: panels next to it must not cover it.
+
         int cx = (this.width - CHEST_W) / 2;
         int cy = (this.height - CHEST_H) / 2;
         g.fill(cx, cy, cx + CHEST_W, cy + CHEST_H, 0x30FFFFFF);
@@ -243,12 +278,12 @@ public class SkyAhPanelsScreen extends Screen {
 
         for (String id : PanelLayout.IDS) {
             if (!id.equals(selected)) {
-                drawPanel(g, drawn(id));
+                drawPanel(g, drawn(id), mouseX, mouseY);
             }
         }
-        drawPanel(g, drawn(selected));
+        drawPanel(g, drawn(selected), mouseX, mouseY);
 
-        g.centeredText(this.font, Component.literal("Drag a panel to move it, scroll over it to resize")
+        g.centeredText(this.font, Component.literal("Drag to move, drag corners or scroll to resize (works live in AH too)")
                 .withStyle(ChatFormatting.GOLD), this.width / 2, 6, WHITE);
         Drawn d = drawn(selected);
         Component info = Component.literal(PanelLayout.name(selected) + ": ").withStyle(ChatFormatting.GRAY)
@@ -258,11 +293,17 @@ public class SkyAhPanelsScreen extends Screen {
         g.centeredText(this.font, info, this.width / 2, 17, WHITE);
     }
 
-    private void drawPanel(GuiGraphicsExtractor g, Drawn d) {
+    private void drawPanel(GuiGraphicsExtractor g, Drawn d, int mouseX, int mouseY) {
         PanelLayout.Place p = place(d.id());
         McCompat.pushScale(g, d.sc());
         try {
-            SkyAhPanel.paint(g, this.font, sample, d.content(), d.x(), d.y());
+            if (d.relistView() != null) {
+                SkyAhRelistPanel.paint(g, this.font, d.relistView(), d.x(), d.y(), false);
+            } else if (d.sessionView() != null) {
+                SkyAhSessionHud.paint(g, this.font, d.sessionView(), d.x(), d.y());
+            } else {
+                SkyAhPanel.paint(g, this.font, sample, d.dealContent(), d.x(), d.y());
+            }
         } finally {
             McCompat.popScale(g);
         }
@@ -270,12 +311,17 @@ public class SkyAhPanelsScreen extends Screen {
         int t = d.top();
         int r = d.right();
         int b = d.bottom();
-        if (!p.shown) {
+        boolean shown = cfg().isPanelShown(d.id());
+        if (!shown) {
             g.fill(l, t, r, b, 0xA0000000);
         }
         boolean sel = d.id().equals(selected);
         frame(g, l - 1, t - 1, r + 1, b + 1, sel ? 0xFFFFAA00 : 0xFFAAAAAA);
-        Component label = Component.literal(PanelLayout.name(d.id()) + (p.shown ? "" : " (hidden)"))
+        PanelLayout.Corner hotCorner = d.id().equals(dragging) && resizingCorner != PanelLayout.Corner.NONE
+                ? resizingCorner
+                : PanelLayout.cornerAt(mouseX, mouseY, l, t, r, b);
+        SkyAhPanel.drawCornerGrips(g, l, t, r, b, hotCorner, sel);
+        Component label = Component.literal(PanelLayout.name(d.id()) + (shown ? "" : " (hidden)"))
                 .withStyle(sel ? ChatFormatting.GOLD : ChatFormatting.GRAY);
         int ly = t - 11 >= 28 ? t - 11 : b + 3;
         g.text(this.font, label, l, ly, WHITE);
@@ -288,7 +334,6 @@ public class SkyAhPanelsScreen extends Screen {
         g.fill(r - 1, t, r, b, color);
     }
 
-    /** Opens the edit mode (the /skyah panels command). */
     static void open(net.minecraft.client.Minecraft mc, Screen parent) {
         mc.setScreenAndShow(new SkyAhPanelsScreen(parent));
     }

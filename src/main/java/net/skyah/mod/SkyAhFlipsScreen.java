@@ -12,21 +12,17 @@ import net.minecraft.network.chat.MutableComponent;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Auction flips: the deals switch, the profile, min profit, the filters, the deal hotkey, the screen
- *  alert and hold mode. Rarer things (chat line, profiles, item lists, example deals, reset) are behind
- *  More. */
 public class SkyAhFlipsScreen extends SkyAhScreen {
     private static final long[] ALERT_STEPS = {-1L, 0L, 5_000_000L, 10_000_000L, 25_000_000L, 50_000_000L, 100_000_000L};
     static final long[] PROFIT_STEPS = {0L, 500_000L, 1_000_000L, 2_000_000L, 5_000_000L, 10_000_000L, 25_000_000L,
             50_000_000L};
-    /** True after clicking the hotkey button: the next key or mouse button is the hotkey. */
+
     private boolean capturing;
 
     public SkyAhFlipsScreen(Screen parent) {
         this(parent, false);
     }
 
-    /** capture: start with the hotkey button waiting for a key (from the first page's hotkey line). */
     public SkyAhFlipsScreen(Screen parent, boolean capture) {
         super("Auction flips", parent);
         this.capturing = capture;
@@ -85,7 +81,6 @@ public class SkyAhFlipsScreen extends SkyAhScreen {
     private static final String PROFILE_TIP = "Click: the next profile (Starter, Balanced, Big flips, then your own)."
             + " Save and share them under More > Profiles. Same as /skyah profile <name>.";
 
-    /** The built-in profiles, then the player's own. */
     private static List<Object> profiles(SkyAhConfig cfg) {
         List<Object> all = new ArrayList<>(SkyAhPresets.ALL);
         if (cfg.profiles != null) {
@@ -206,8 +201,7 @@ public class SkyAhFlipsScreen extends SkyAhScreen {
     @Override
     public boolean mouseClicked(MouseButtonEvent e, boolean doubleClick) {
         if (capturing) {
-            // Left click is attack/destroy and picks items in menus: it cancels instead.
-            setHotkey(e.button() == 0 ? null : InputConstants.Type.MOUSE.getOrCreate(e.button()));
+            setHotkey(e.button() == InputConstants.MOUSE_BUTTON_LEFT ? null : InputConstants.Type.MOUSE.getOrCreate(e.button()));
             return true;
         }
         return super.mouseClicked(e, doubleClick);

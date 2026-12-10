@@ -12,28 +12,25 @@ import java.net.URI;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** One WebSocket connection to the SkyAH flip feed, with auto-reconnect.
- *  A generation counter guarantees that only the newest socket can connect,
- *  receive or reconnect, so a stale one can never hold the key server-side. */
 public class FlipsSocket {
     private volatile WebSocketClient client;
     private volatile boolean stopped = true;
     private final AtomicLong generation = new AtomicLong();
     private int attempts;
-    /** When the current socket opened; 0 while not open. */
+
     private volatile long openedAt = 0L;
     public volatile int lastCloseCode = 0;
     public volatile String lastCloseReason = "";
-    /** 4401 or 4402 once the keyed feed refused the key (not accepted, inactive): the mod then
-     *  uses the free feed and sends the key along, and the server sends it back (4410) once the
-     *  key is active. 0 = use the keyed feed. Saving a key or Reconnect clears it. */
+
     public volatile int keyedRefused = 0;
-    /** Close code of the free feed for a key that is active again: back to the keyed feed. */
+
     static final int KEY_ACTIVE_CODE = 4410;
-    /** The current socket goes to the keyed feed. */
-    private volatile boolean keyed = false;
+
+    static final long KEY_ACTIVE_RECONNECT_MS = 150L;
+
+    volatile boolean keyed = false;
     public volatile long lastMessageAt = 0L;
-    /** Smoothed WebSocket round trip (ms), -1 until the first pong. */
+
     public volatile long rttMs = -1L;
     private volatile long pingSentAt = 0L;
 
@@ -46,7 +43,7 @@ public class FlipsSocket {
             return " (auth failed, check key)";
         }
         if (code == 4402) {
-            return " (key inactive - activate on skyah.net/api)";
+            return " (key inactive - activate on skyah.net/mod)";
         }
         if (code == 4409) {
             return " (key in use by another client)";
@@ -55,7 +52,7 @@ public class FlipsSocket {
             return " (server full)";
         }
         if (code == FreeMode.CLOSED_CODE) {
-            return " (free mode closed, get a key on skyah.net/api)";
+            return " (free mode closed, get a key on skyah.net/mod)";
         }
         return " (closed " + code + ")";
     }
@@ -66,10 +63,13 @@ public class FlipsSocket {
     }
 
     public synchronized void stop() {
+        SkyAhLatency.flushNow(System.currentTimeMillis(),
+                SkyAhMod.CONFIG != null && SkyAhMod.CONFIG.latencyTelemetry, this);
         stopped = true;
         generation.incrementAndGet();
         SkyAhBazaarRecorder.stopped();
         SkyAhListings.ended("connection stopped");
+        SkyAhLatency.serverOff("connection stopped");
         FreeMode.reset();
         WebSocketClient c = client;
         client = null;
@@ -88,8 +88,6 @@ public class FlipsSocket {
         start();
     }
 
-    /** Deals in chat switched on or off: another feed (keyed, or free with deals off), the same
-     *  data. The recorder keeps its queue over the switch. */
     public synchronized void switchFeed() {
         keyedRefused = 0;
         attempts = 0;
@@ -99,11 +97,21 @@ public class FlipsSocket {
         }
         SkyAhBazaarRecorder.disconnected();
         SkyAhListings.ended("feed switch");
+        SkyAhLatency.serverOff("feed switch");
         FreeMode.reset();
         connect();
     }
 
-    /** True between start() and stop(): the socket is open or reconnecting. */
+    public synchronized void retryNow() {
+        if (stopped || isOpen()) {
+            return;
+        }
+        keyedRefused = 0;
+        attempts = 0;
+        SkyAhLog.add("reconnecting now (window focus)");
+        connect();
+    }
+
     public boolean running() {
         return !stopped;
     }
@@ -113,7 +121,6 @@ public class FlipsSocket {
         return c != null && c.isOpen();
     }
 
-    /** The url this connection uses: the configured one for the keyed feed, else the free feed. */
     static String connectUrl() {
         FlipsSocket s = SkyAhMod.SOCKET;
         return feedUrl(s != null && s.keyedRefused != 0);
@@ -124,8 +131,6 @@ public class FlipsSocket {
         return FreeMode.feedUrl(cfg.effectiveUrl(), FreeMode.keyedFeed(cfg.hasKey(), cfg.enabled, refused), !cfg.enabled);
     }
 
-    /** The "type" of a control frame from the server, null for deal frames
-     *  (they have none) and anything unreadable. */
     static String frameType(String json) {
         if (json == null || !json.contains("\"type\"")) {
             return null;
@@ -142,13 +147,10 @@ public class FlipsSocket {
         }
     }
 
-    /** Control frames this build has no use for (sent to other builds of the mod): dropped quietly,
-     *  before the deal parser sees them. */
     static boolean ignored(String type) {
         return "bz_coach".equals(type) || "dbg_on".equals(type);
     }
 
-    /** Best-effort client -> server message (settings, purchases, open timings, key state requests). */
     public boolean send(String json) {
         WebSocketClient c = client;
         if (c == null || !c.isOpen()) {
@@ -159,6 +161,21 @@ public class FlipsSocket {
             return true;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    void handleKeyFrame(String message) {
+        boolean wasInactive = keyedRefused == 4402;
+        if (wasInactive) {
+            SkyAhKey.markActivatedSwitch();
+        }
+        if (SkyAhKey.update(message)) {
+            if (keyedRefused != 0) {
+                keyedRefused = 0;
+                keyed = true;
+            }
+        } else if (wasInactive) {
+            SkyAhKey.clearActivatedSwitch();
         }
     }
 
@@ -173,10 +190,12 @@ public class FlipsSocket {
         }
         try {
             SkyAhConfig cfg = SkyAhMod.CONFIG;
-            keyed = FreeMode.keyedFeed(cfg.hasKey(), cfg.enabled, keyedRefused != 0);
-            String url = feedUrl(keyedRefused != 0);
-            // The key goes along to the free feed too: the server then knows the account and
-            // sends the mod back once the key is active.
+            String baseUrl = cfg.effectiveUrl();
+            boolean useFree = !FreeMode.keyedFeed(cfg.hasKey(), cfg.enabled, keyedRefused != 0)
+                    && FreeMode.hasFreeTwin(baseUrl);
+            keyed = cfg.hasKey() && !useFree;
+            String url = useFree ? FreeMode.feedUrl(baseUrl, false, !cfg.enabled) : baseUrl;
+
             String key = cfg.apiKey == null ? "" : cfg.apiKey.trim();
             if (!key.isEmpty()) {
                 SkyAhLog.add("using key (" + key.length() + " chars)");
@@ -199,7 +218,9 @@ public class FlipsSocket {
                     }
                     openedAt = System.currentTimeMillis();
                     FreeMode.reset();
+                    ItemDetailClient.clearQuota();
                     SkyAhListings.ended("new connection");
+                    SkyAhLatency.serverOff("new connection");
                     SkyAhLog.add("connected [" + SkyAhMod.BUILD + "]: " + shown);
                     SkyAhBazaarRecorder.connected();
                     SkyAhMod.sendSettings(true);
@@ -223,11 +244,10 @@ public class FlipsSocket {
                     if (gen != generation.get()) {
                         return;
                     }
-                    // Control frames by their type; unknown types fall through
-                    // to the deal parser, which drops frames without a deal.
+
                     String type = frameType(message);
                     if ("key".equals(type)) {
-                        SkyAhKey.update(message);
+                        handleKeyFrame(message);
                         return;
                     }
                     if ("version".equals(type)) {
@@ -246,6 +266,31 @@ public class FlipsSocket {
                         SkyAhListings.serverOn();
                         return;
                     }
+                    if ("latency_on".equals(type)) {
+                        SkyAhLatency.serverOn();
+                        return;
+                    }
+                    if ("latency_off".equals(type)) {
+                        SkyAhLatency.serverOff("server");
+                        return;
+                    }
+                    if ("buys".equals(type)) {
+                        int n = SkyAhMod.BUYS.mergeServerJson(message, System.currentTimeMillis());
+                        SkyAhLog.add("buys synced (" + n + " open from server, " + SkyAhMod.BUYS.size() + " tracked)");
+                        return;
+                    }
+                    if ("report_ack".equals(type)) {
+                        ModReportLogic.onServerAck(message);
+                        return;
+                    }
+                    if ("item_detail_res".equals(type)) {
+                        ItemDetailClient.onDetailFrame(message);
+                        return;
+                    }
+                    if ("item_lore_res".equals(type)) {
+                        ItemDetailClient.onLoreFrame(message);
+                        return;
+                    }
                     if (ignored(type)) {
                         return;
                     }
@@ -262,16 +307,15 @@ public class FlipsSocket {
                         return;
                     }
                     mc.execute(() -> {
-                        // Counted even when hidden: the settings screens show
-                        // how many incoming deals the filters keep.
                         FlipChat.received(flip);
-                        // Deals in chat switched off while this frame was on its way: nothing shows.
+
                         if (!SkyAhMod.CONFIG.enabled || replayFrame && !SkyAhMod.CONFIG.showReplay) {
                             return;
                         }
                         FlipChat.show(flip);
                         if (!replayFrame) {
-                            SkyAhLatency.log(flip, receivedAt, System.currentTimeMillis(), rttMs);
+                            boolean telemetry = SkyAhMod.CONFIG != null && SkyAhMod.CONFIG.latencyTelemetry;
+                            SkyAhLatency.record(flip, receivedAt, System.currentTimeMillis(), rttMs, telemetry);
                         }
                     });
                 }
@@ -285,9 +329,9 @@ public class FlipsSocket {
                     lastCloseReason = reason == null ? "" : reason;
                     SkyAhBazaarRecorder.disconnected();
                     SkyAhListings.ended("disconnected");
+                    SkyAhLatency.serverOff("disconnected");
                     FreeMode.reset();
-                    // The server accepts and then closes rejected keys, so
-                    // only a connection that lasted resets the backoff.
+
                     if (openedAt > 0L && System.currentTimeMillis() - openedAt > 30_000L) {
                         attempts = 0;
                     }
@@ -295,14 +339,22 @@ public class FlipsSocket {
                     SkyAhLog.add("closed: " + code
                             + (reason == null || reason.isBlank() ? "" : " " + reason));
                     boolean fast = false;
+                    boolean keyActivated = false;
                     if (keyed && (code == 4401 || code == 4402)) {
+                        boolean switchToFree = keyedRefused == 0 && FreeMode.hasFreeTwin(baseUrl);
                         keyedRefused = code;
-                        fast = true;
-                        SkyAhLog.add(code == 4402 ? "key inactive: free feed until it is activated"
-                                : "key not accepted: free feed");
+                        fast = switchToFree;
+                        if (switchToFree) {
+                            SkyAhLog.add(code == 4402 ? "key inactive: free feed until it is activated"
+                                    : "key not accepted: free feed");
+                        } else if (code == 4402) {
+                            SkyAhLog.add("key inactive: activate on skyah.net/mod");
+                        }
                     } else if (code == KEY_ACTIVE_CODE) {
                         keyedRefused = 0;
                         fast = true;
+                        keyActivated = true;
+                        SkyAhKey.markActivatedSwitch();
                         SkyAhLog.add("key active: back to live deals");
                     }
                     if (code == 4401) {
@@ -310,10 +362,10 @@ public class FlipsSocket {
                     } else if (code == 4409) {
                         SkyAhLog.add("key in use: closing stale sockets should free it");
                     } else if (code == FreeMode.CLOSED_CODE) {
-                        SkyAhLog.add("free mode closed on the server: a key on skyah.net/api gives live deals");
+                        SkyAhLog.add("free mode closed on the server: a key on skyah.net/mod gives live deals");
                     }
                     if (!stopped) {
-                        scheduleReconnect(gen, fast);
+                        scheduleReconnect(gen, fast, keyActivated);
                     }
                 }
 
@@ -331,12 +383,10 @@ public class FlipsSocket {
             c.connect();
         } catch (Exception e) {
             SkyAhLog.add("connect failed: " + e.getMessage());
-            scheduleReconnect(gen, false);
+            scheduleReconnect(gen, false, false);
         }
     }
 
-    /** RTT probe for the latency log: one WebSocket ping every 20s while
-     *  this generation's socket is open. */
     private void startPinger(long gen, WebSocketClient c) {
         Thread t = new Thread(() -> {
             while (!stopped && gen == generation.get() && c.isOpen()) {
@@ -356,31 +406,40 @@ public class FlipsSocket {
         t.start();
     }
 
-    private void scheduleReconnect(long gen, boolean fast) {
-        if (stopped) {
-            return;
+    static long reconnectDelayMs(int closeCode, boolean fast, boolean keyActivated, int attempts, int jitterMs) {
+        if (keyActivated && attempts < 4) {
+            return KEY_ACTIVE_RECONNECT_MS;
         }
         int delaySec;
         if (fast && attempts < 4) {
-            // Switching between the keyed and the free feed; a loop falls back to the backoff below.
             delaySec = 1;
-        } else if (lastCloseCode == 4409) {
+        } else if (closeCode == 4409) {
             delaySec = 15;
-        } else if (lastCloseCode == FreeMode.CLOSED_CODE) {
-            // Free feed switched off: check back now and then. Saving a key connects at once.
+        } else if (closeCode == FreeMode.CLOSED_CODE) {
             delaySec = Math.min(300, 30 << Math.min(attempts, 4));
-        } else if (lastCloseCode == 4401 || lastCloseCode == 4402) {
-            // No, wrong or inactive key: fast retries cannot fix that. Saving
-            // a key or Reconnect in the menu still connects right away.
-            delaySec = Math.min(lastCloseCode == 4401 ? 60 : 30, 5 << Math.min(attempts, 4));
+        } else if (closeCode == 4401 || closeCode == 4402) {
+            delaySec = Math.min(closeCode == 4401 ? 60 : 30, 5 << Math.min(attempts, 4));
         } else {
             delaySec = Math.min(30, 1 << Math.min(attempts, 5));
         }
+        return delaySec * 1000L + Math.max(0, jitterMs);
+    }
+
+    private void scheduleReconnect(long gen, boolean fast, boolean keyActivated) {
+        if (stopped) {
+            return;
+        }
+        int jitterMs = ThreadLocalRandom.current().nextInt(1000);
+        long delayMs = reconnectDelayMs(lastCloseCode, fast, keyActivated, attempts, jitterMs);
         attempts++;
-        SkyAhLog.add("reconnecting in " + delaySec + "s (attempt " + attempts + ")");
+        if (keyActivated && delayMs == KEY_ACTIVE_RECONNECT_MS) {
+            SkyAhLog.add("reconnecting in " + delayMs + "ms (key active)");
+        } else {
+            SkyAhLog.add("reconnecting in " + (delayMs / 1000L) + "s (attempt " + attempts + ")");
+        }
         Thread t = new Thread(() -> {
             try {
-                Thread.sleep(delaySec * 1000L + ThreadLocalRandom.current().nextInt(1000));
+                Thread.sleep(delayMs);
             } catch (InterruptedException e) {
                 return;
             }

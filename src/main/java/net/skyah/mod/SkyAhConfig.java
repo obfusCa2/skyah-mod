@@ -11,15 +11,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Settings, stored as JSON in config/skyah.json. */
 public class SkyAhConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final Path PATH = FabricLoader.getInstance().getConfigDir().resolve("skyah.json");
     public static final String DEFAULT_URL = "wss://skyah.net/item-api/ws/v1/flips";
-    /** Older files are migrated in load(). */
-    static final int CURRENT_VERSION = 3;
 
-    /** 0 = written by a mod before versioned configs. */
+    private static Path configPath() {
+        return FabricLoader.getInstance().getConfigDir().resolve("skyah.json");
+    }
+
+    static final int CURRENT_VERSION = 5;
+
     public int configVersion = 0;
     public String wsUrl = DEFAULT_URL;
     public String apiKey = "";
@@ -27,44 +28,42 @@ public class SkyAhConfig {
     public long minProfit = 1_000_000L;
     public double minPct = 5;
     public long maxPrice = 0;
-    /** Also cap the price at the coins in your purse (read from the sidebar). */
+
     public boolean maxPriceFromPurse = false;
-    /** Hide deals whose estimated sell time is longer than this (seconds, 0 = off). */
+
     public long maxSellTimeS = 0;
-    /** No longer used by the filters (kept so old files and profile codes load). */
+
     public double minSalesPerDay = 0;
     public String whitelist = "";
     public String blacklist = "";
     public boolean sound = true;
-    /** Sound only for deals with at least this profit (0 = every deal). */
+
     public long soundMinProfit = 10_000_000L;
     public String soundName = "NOTE_BLOCK_PLING";
-    /** Big title in the middle of the screen for new deals (opt-in). */
+
     public boolean screenAlert = false;
-    /** Screen alert only from this profit (0 = every deal). */
+
     public long screenAlertMinProfit = 10_000_000L;
-    /** Hold mode for the deal hotkey (opt-in, see SkyAhHold). */
+
     public boolean holdMode = false;
-    /** Hold the key this long before hold mode takes over (ms). */
+
     public int holdAfterMs = 300;
-    /** Wait about this long on a sold deal before the next one opens (ms). */
+
     public int holdDelayMs = 300;
-    /** Place, size and on/off of each panel on screen, by panel id (see PanelLayout). Missing = defaults. */
+
     public Map<String, PanelLayout.Place> panels = new LinkedHashMap<>();
-    /** The single panel text scale of earlier test builds: moved into panels on load, never written. */
+
     public Double panelScale = null;
-    /** The deal line in chat: absent or "skyah" = the profit first, "classic" = the item first, then
-     *  cost -> target and the profit in brackets (see DealLine). A fresh install starts with classic. */
+
     public String chatStyle = null;
-    // run | copy
+
     public String clickAction = "run";
     public boolean showBin = true;
     public boolean showAuctions = true;
     public boolean showReplay = false;
-    /** No longer used by the filters: the profit already counts the cheapest listing. */
+
     public String floorFilter = "all";
 
-    // What the chat line shows. Profit is always shown.
     public boolean showPrice = true;
     public boolean showTarget = true;
     public boolean showProfit = true;
@@ -73,18 +72,75 @@ public class SkyAhConfig {
     public boolean showFloor = true;
     public boolean showVolume = true;
     public boolean showSellTime = false;
-    /** Filter/rules/display use real_profit (min of target and floor) when set. */
+
     public boolean useRealProfit = true;
 
-    /** Color rules, first match wins. Condition = profit AND percent. */
     public List<ColorRule> colorRules = ColorRule.defaults();
 
-    /** Named filter/color profiles (shareable), plus the active one's name. */
     public List<SkyAhProfile> profiles = new ArrayList<>();
     public String activeProfile = "";
 
-    /** Connect URL. The key travels in the Authorization header (see
-     *  FlipsSocket), never in the URL: URLs end up in server access logs. */
+    public boolean buyOverlay = false;
+
+    public String buyOverlayMode = "";
+
+    public boolean relistPanel = true;
+
+    public boolean undercutCheck = true;
+
+    public boolean valueTooltip = true;
+
+    public boolean valueBreakdown = false;
+
+    public boolean valueImproveReports = false;
+
+    public boolean sessionHud = false;
+
+    public boolean priceTooltips = true;
+
+    public boolean latencyTelemetry = false;
+
+    public boolean debugMode = false;
+
+    public boolean dealChart = true;
+
+    public boolean darkChartGui = true;
+
+    boolean isPanelShown(String id) {
+        if (PanelLayout.SESSION.equals(id)) {
+            return sessionHud;
+        }
+        if (PanelLayout.RELIST.equals(id)) {
+            return relistPanel;
+        }
+        return PanelLayout.get(panels, id).shown;
+    }
+
+    void setPanelShown(String id, boolean shown) {
+        if (PanelLayout.SESSION.equals(id)) {
+            sessionHud = shown;
+        } else if (PanelLayout.RELIST.equals(id)) {
+            relistPanel = shown;
+        }
+        if (panels == null) {
+            panels = new LinkedHashMap<>();
+        }
+        PanelLayout.edit(panels, id).shown = shown;
+    }
+
+    String effectiveBuyOverlayMode() {
+        if ("off".equals(buyOverlayMode) || "bed".equals(buyOverlayMode) || "all".equals(buyOverlayMode)) {
+            return buyOverlayMode;
+        }
+        return buyOverlay ? "all" : "off";
+    }
+
+    void setBuyOverlayMode(String mode) {
+        String norm = ("bed".equals(mode) || "all".equals(mode)) ? mode : "off";
+        this.buyOverlayMode = norm;
+        this.buyOverlay = !"off".equals(norm);
+    }
+
     public String effectiveUrl() {
         return wsUrl == null || wsUrl.isBlank() ? DEFAULT_URL : wsUrl.trim();
     }
@@ -93,8 +149,6 @@ public class SkyAhConfig {
         return apiKey != null && !apiKey.isBlank();
     }
 
-    /** Recommended setup for filters, chat line, colors and sound. Key, url,
-     *  item lists and profiles stay as they are. */
     public void applyRecommended() {
         SkyAhConfig d = new SkyAhConfig();
         minProfit = d.minProfit;
@@ -123,10 +177,6 @@ public class SkyAhConfig {
         activeProfile = "";
     }
 
-    /** Version 1: the old default color rules lose their percent condition,
-     *  and sound keeps playing for every deal. Version 2: filters without a
-     *  button any more (floor, sales per day, profit at target) go neutral, so
-     *  nothing hides deals invisibly. */
     void migrate() {
         if (configVersion >= CURRENT_VERSION) {
             return;
@@ -149,6 +199,24 @@ public class SkyAhConfig {
             useRealProfit = true;
             SkyAhLog.add("config: floor, sales per day and profit mode reset (no longer in the menu)");
         }
+        if (configVersion < 4) {
+            valueBreakdown = false;
+            SkyAhLog.add("config: compact SkyAH value tooltip enabled (hold Shift for breakdown)");
+        }
+        if (configVersion < 5) {
+            darkChartGui = true;
+            SkyAhLog.add("config: dark chart GUI enabled by default");
+        }
+        if (panels != null) {
+            PanelLayout.Place sp = panels.get(PanelLayout.SESSION);
+            if (sp != null) {
+                sp.shown = sessionHud;
+            }
+            PanelLayout.Place rp = panels.get(PanelLayout.RELIST);
+            if (rp != null) {
+                rp.shown = relistPanel;
+            }
+        }
         configVersion = CURRENT_VERSION;
     }
 
@@ -156,15 +224,14 @@ public class SkyAhConfig {
         return r != null && r.minProfit == profit && r.minPct == pct;
     }
 
-    /** True when this start found no config file: a fresh install (see DealLine.initialStyle and the
-     *  first deal hotkey in SkyAhMod). */
     static boolean fresh = false;
 
     public static SkyAhConfig load() {
-        boolean existed = Files.exists(PATH);
+        Path path = configPath();
+        boolean existed = Files.exists(path);
         try {
             if (existed) {
-                SkyAhConfig cfg = GSON.fromJson(Files.readString(PATH), SkyAhConfig.class);
+                SkyAhConfig cfg = GSON.fromJson(Files.readString(path), SkyAhConfig.class);
                 if (cfg != null) {
                     if (cfg.wsUrl == null || cfg.wsUrl.isBlank()) {
                         cfg.wsUrl = DEFAULT_URL;
@@ -216,8 +283,9 @@ public class SkyAhConfig {
 
     public void save() {
         try {
-            Files.createDirectories(PATH.getParent());
-            Files.writeString(PATH, GSON.toJson(this));
+            Path path = configPath();
+            Files.createDirectories(path.getParent());
+            Files.writeString(path, GSON.toJson(this));
         } catch (Exception e) {
             SkyAhLog.add("config save failed: " + e.getClass().getSimpleName()
                     + (e.getMessage() == null ? "" : " " + e.getMessage()));

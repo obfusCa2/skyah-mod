@@ -8,13 +8,12 @@ import java.util.List;
 final class HomeProblems {
     static final int MAX = 3;
     /** The key the "no deal hotkey yet" line binds with one click: the usual key for the next flip. */
-    static final String DEFAULT_HOTKEY = "B";
 
     /** The connection as the menu sees it. */
     enum Conn { OPEN, FREE, FREE_CLOSED, INACTIVE, REJECTED, ELSEWHERE, DOWN }
 
     /** What a click on the line does. NONE: the line is text only. */
-    enum Fix { NONE, ACTIVATE, WEBSITE, SETTINGS, FILTERS, HOTKEY_DEFAULT, HOTKEY_PICK, UPDATE }
+    enum Fix { NONE, ACTIVATE, WEBSITE, SETTINGS, FILTERS, HOTKEY_PICK, UPDATE }
 
     enum Kind { KEY_INACTIVE, KEY_DUE, FREE, FREE_CLOSED, KEY_REJECTED, KEY_ELSEWHERE, FILTERS_EMPTY, NO_HOTKEY,
         HOTKEY_TAKEN, UPDATE }
@@ -39,11 +38,11 @@ final class HomeProblems {
         List<Problem> out = new ArrayList<>();
         if (s.wanted()) {
             switch (s.conn()) {
-                case INACTIVE -> out.add(new Problem(Kind.KEY_INACTIVE, "Activate your key on skyah.net/api (one bid)",
+                case INACTIVE -> out.add(new Problem(Kind.KEY_INACTIVE, "Activate your key on skyah.net/mod (one bid)",
                         "yellow", Fix.ACTIVATE));
-                case FREE -> out.add(new Problem(Kind.FREE, "Get a free key on skyah.net/api for live deals",
+                case FREE -> out.add(new Problem(Kind.FREE, "Get a free key on skyah.net/mod for live deals",
                         "yellow", Fix.WEBSITE));
-                case FREE_CLOSED -> out.add(new Problem(Kind.FREE_CLOSED, "Free mode is closed: get a key on skyah.net/api",
+                case FREE_CLOSED -> out.add(new Problem(Kind.FREE_CLOSED, "Free mode is closed: get a key on skyah.net/mod",
                         "yellow", Fix.WEBSITE));
                 case REJECTED -> out.add(new Problem(Kind.KEY_REJECTED,
                         "Key not accepted: paste it again under Settings", "yellow", Fix.SETTINGS));
@@ -51,7 +50,7 @@ final class HomeProblems {
                         "Your key is in use in another game: close it there", "red", Fix.NONE));
                 case OPEN -> {
                     if (s.keyDue()) {
-                        out.add(new Problem(Kind.KEY_DUE, "Renew your key on skyah.net/api before it runs out",
+                        out.add(new Problem(Kind.KEY_DUE, "Renew your key on skyah.net/mod before it runs out",
                                 "yellow", Fix.ACTIVATE));
                     }
                 }
@@ -64,15 +63,14 @@ final class HomeProblems {
                 out.add(new Problem(Kind.FILTERS_EMPTY, "Your filters keep no deals: open Filters", "yellow", Fix.FILTERS));
             }
             if (s.hotkey() == null) {
-                out.add(new Problem(Kind.NO_HOTKEY, "No deal hotkey yet: click to use " + DEFAULT_HOTKEY, "yellow",
-                        Fix.HOTKEY_DEFAULT));
+                out.add(new Problem(Kind.NO_HOTKEY, "No deal hotkey yet: click to pick one", "yellow", Fix.HOTKEY_PICK));
             } else if (s.hotkeyTakenBy() != null) {
                 out.add(new Problem(Kind.HOTKEY_TAKEN, "Deal hotkey " + s.hotkey() + " is also " + s.hotkeyTakenBy()
                         + ": pick another", "yellow", Fix.HOTKEY_PICK));
             }
         }
         if (s.latest() != null && s.version() != null && SkyAhNum.isNewer(s.latest(), s.version())) {
-            out.add(new Problem(Kind.UPDATE, "Update v" + s.latest() + " is out: download it on skyah.net/api", "green",
+            out.add(new Problem(Kind.UPDATE, "Update v" + s.latest() + " is out: download it on skyah.net/mod", "green",
                     Fix.UPDATE));
         }
         return out;

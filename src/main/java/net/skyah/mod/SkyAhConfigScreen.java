@@ -12,11 +12,8 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The SkyAH menu's first page (K, /skyah): is everything working and what to do. The status line, the
- *  problems with their fix (at most three), then the areas: Auction flips with its main switch and one
- *  gray line, and Settings. The key is activated on the website only; this links there. */
 public class SkyAhConfigScreen extends SkyAhScreen {
-    static final String WEBSITE = "https://skyah.net/api";
+    static final String WEBSITE = "https://skyah.net/mod";
 
     public SkyAhConfigScreen() {
         super("SkyAH", null);
@@ -52,12 +49,30 @@ public class SkyAhConfigScreen extends SkyAhScreen {
                 b -> open(new SkyAhFlipsScreen(this)));
         dealsToggle(this, right(), lay.flips(), half());
         text(X, lay.flipsLine(), () -> flipsLine(cfg));
-        button(X, lay.last(), half(), "Settings...", "Your key, the website, the panels on screen.",
+        button(X, lay.value(), half(), "Item value...",
+                "Tooltip breakdown, missing-item reports, and local value table status.",
+                b -> open(new SkyAhValueScreen(this)));
+        toggle(right(), lay.value(), half(), "Value tooltips",
+                "Shows the SkyAH estimated value in SkyBlock item and pet tooltips. Computed locally on your PC.",
+                () -> cfg.valueTooltip, v -> {
+                    cfg.valueTooltip = v;
+                    if (v) {
+                        ValueTooltip.client().current();
+                    }
+                    refresh();
+                });
+        text(X, lay.valueLine(), () -> SkyAhValueScreen.summary(cfg));
+        button(X, lay.tools(), half(), "Tools...",
+                "AH relist panel, price charts (G), buy overlay, undercut check, price tooltips, recent buys and Session HUD.",
+                b -> open(new SkyAhToolsScreen(this)));
+        button(right(), lay.tools(), half(), "Panels...",
+                "Move, resize or hide the Deal panel, AH relist panel and Session HUD. Same as /skyah panels.",
+                b -> open(new SkyAhPanelsScreen(this)));
+        button(X, lay.last(), half(), "Settings...", "Your key, the website, telemetry, debug mode, the panels on screen.",
                 b -> open(new SkyAhSettingsScreen(this)));
         button(right(), lay.last(), half(), "Done", null, b -> onClose());
     }
 
-    /** The "Deals in chat" switch, the same on this page and on Auction flips. */
     static void dealsToggle(SkyAhScreen s, int x, int y, int w) {
         s.toggle(x, y, w, "Deals in chat",
                 "Shows or hides deals in chat. Same as /skyah flip. The mod stays connected and keeps sharing market data.", () -> SkyAhMod.CONFIG.enabled, v -> {
@@ -66,7 +81,6 @@ public class SkyAhConfigScreen extends SkyAhScreen {
         });
     }
 
-    /** A chat color by name ("yellow", "gray", ...), white for anything else. */
     static ChatFormatting color(String name) {
         if (name == null) {
             return ChatFormatting.WHITE;
@@ -101,12 +115,12 @@ public class SkyAhConfigScreen extends SkyAhScreen {
                     + FreeMode.delayText(FreeMode.delayS()) + " after players with a key see it. The key is free and"
                     + " needs a linked Minecraft account. Copy it there, then Settings > Paste key.";
             case KEY_REJECTED -> "The saved key does not work (deleted or rotated on the website). Copy the key on"
-                    + " skyah.net/api, then click Paste key under Settings.";
+                    + " skyah.net/mod, then click Paste key under Settings.";
             case KEY_ELSEWHERE -> "Your key is connected in another Minecraft. This one connects again by itself once"
                     + " the other one is closed.";
             case FILTERS_EMPTY -> "None of the last deals passes your filters, so nothing would show.";
-            case NO_HOTKEY -> "Sets " + HomeProblems.DEFAULT_HOTKEY + " as the deal hotkey: it opens the newest deal"
-                    + " from chat. Pick another key under Auction flips. Use at your own risk.";
+            case NO_HOTKEY -> "The deal hotkey opens the newest deal from chat. Click, then press the key you want."
+                    + " Use at your own risk.";
             case HOTKEY_TAKEN -> "Two actions on one key. Click, then press another key.";
             case UPDATE -> "Your version: v" + SkyAhMod.VERSION + ". The download is on the website.";
         };
@@ -119,13 +133,6 @@ public class SkyAhConfigScreen extends SkyAhScreen {
                     ? WEBSITE : SkyAhKey.ACTIVATE_URL));
             case SETTINGS -> open(new SkyAhSettingsScreen(this));
             case FILTERS -> open(new SkyAhFiltersScreen(new SkyAhFlipsScreen(this)));
-            case HOTKEY_DEFAULT -> {
-                SkyAhMod.OPEN_KEY.setKey(InputConstants.getKey("key.keyboard." + HomeProblems.DEFAULT_HOTKEY.toLowerCase()));
-                KeyMapping.resetMapping();
-                this.minecraft.options.save();
-                SkyAhLog.add("deal hotkey: " + SkyAhMod.OPEN_KEY.saveString() + " (menu)");
-                this.rebuildWidgets();
-            }
             case HOTKEY_PICK -> open(new SkyAhFlipsScreen(this, true));
             default -> {
             }
@@ -148,7 +155,6 @@ public class SkyAhConfigScreen extends SkyAhScreen {
                 .append(Component.literal(" opens the newest one.").withStyle(ChatFormatting.GRAY));
     }
 
-    /** "Balanced: 1M+ profit, 5%+, any price · keeps 46% of deals". */
     static Component flipsLine(SkyAhConfig cfg) {
         if (!cfg.enabled) {
             return Component.literal("Off: no deal lines, sounds or alerts").withStyle(ChatFormatting.DARK_GRAY);
@@ -175,14 +181,12 @@ public class SkyAhConfigScreen extends SkyAhScreen {
         return v;
     }
 
-    /** Version on the right of the title row; a green "Update: v..." after it when outdated. */
     @Override
     protected void extra(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         Component v = versionText();
         g.text(this.font, v, X + W - this.font.width(v), 8, WHITE);
     }
 
-    /** The filters in a few words: "1M+ profit", "5%+", "any price", ... */
     static List<String> filterParts(SkyAhConfig cfg) {
         List<String> parts = new ArrayList<>();
         parts.add(cfg.minProfit > 0 ? FlipChat.fmt(cfg.minProfit) + "+ profit" : "any profit");

@@ -7,8 +7,6 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Every menu page fits without scrolling down to the smallest GUI: 320 x 240, and 427 x 240 (GUI scale 3
- *  on 1280 x 720). Worst cases: the most lines and rows each page can have. */
 class MenuLayoutTest {
     private static final int[] HEIGHTS = {240, 270, 360};
 
@@ -39,14 +37,30 @@ class MenuLayoutTest {
         assertTrue(none.problems().isEmpty());
         MenuLayout.Home one = MenuLayout.home(240, List.of(true));
         assertEquals(-1, one.allSet());
-        assertEquals(one.flipsLine() + 15, one.last());
+        assertEquals(one.flipsLine() + 14, one.value());
+        assertEquals(one.valueLine() + 14, one.tools());
+        assertEquals(one.tools() + MenuLayout.gap(240), one.last());
+    }
+
+    @Test
+    void valuePageFits() {
+        for (int h : HEIGHTS) {
+            fits("value", MenuLayout.value(h, 4).bottom(), h);
+        }
+    }
+
+    @Test
+    void toolsPageFits() {
+        for (int h : HEIGHTS) {
+            fits("tools", MenuLayout.tools(h, 3).bottom(), h);
+        }
     }
 
     @Test
     void flipsPagesFit() {
         for (int h : HEIGHTS) {
             fits("flips", MenuLayout.flips(h).bottom(), h);
-            // The help paragraph: two lines at 427, three at 320; four to be safe.
+
             fits("flips more", MenuLayout.flipsMore(h, 4).bottom(), h);
         }
     }
@@ -60,5 +74,7 @@ class MenuLayoutTest {
         MenuLayout.Settings s = MenuLayout.settings(240, false, 1, 1);
         assertEquals(-1, s.activate());
         assertTrue(s.website() > s.paste());
+        assertTrue(s.options() > s.hint());
+        assertTrue(s.last() > s.options());
     }
 }

@@ -1,5 +1,6 @@
 package net.skyah.mod;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -11,25 +12,22 @@ import net.minecraft.network.chat.Component;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Deal hotkey: each press opens the newest deal from chat you have not
- *  opened yet. Key mappings do not fire while a screen is open, so inside
- *  chest menus (the AH) the screen events handle it. */
 public final class SkyAhHotkey {
-    /** Older deals are most likely sold already. */
     static final long MAX_AGE_MS = 3 * 60_000L;
     private static long lastPressAt = 0L;
 
     private SkyAhHotkey() {
     }
 
-    /** In a chest menu: keyboard keys always, mouse only beyond left/right
-     *  click (those move items). */
     static boolean matchesInMenu(KeyMapping key, KeyEvent e) {
         return key != null && !key.isUnbound() && key.matches(e);
     }
 
     static boolean matchesInMenu(KeyMapping key, MouseButtonEvent e) {
-        return key != null && !key.isUnbound() && e.button() > 1 && key.matchesMouse(e);
+        return key != null && !key.isUnbound()
+                && e.button() != InputConstants.MOUSE_BUTTON_LEFT
+                && e.button() != InputConstants.MOUSE_BUTTON_RIGHT
+                && key.matchesMouse(e);
     }
 
     public static void openNext(Minecraft mc) {
@@ -38,7 +36,7 @@ public final class SkyAhHotkey {
             return;
         }
         lastPressAt = now;
-        // The deal on the screen alert first, then the newest unopened one from chat.
+
         Flip f = SkyAhAlert.pending();
         if (f == null) {
             f = FlipChat.nextToOpen(MAX_AGE_MS);
@@ -57,7 +55,6 @@ public final class SkyAhHotkey {
         open(mc, f, "hotkey");
     }
 
-    /** Opens the auction view of a deal; via = "hotkey" or "hold". */
     static void open(Minecraft mc, Flip f, String via) {
         f.opened = true;
         SkyAhPanel.setPending(f);
@@ -69,7 +66,6 @@ public final class SkyAhHotkey {
         SkyAhLog.add(via + ": open " + f.name + " (" + (System.currentTimeMillis() - f.shownAt) / 1000 + "s old)");
     }
 
-    /** Action bar line, so the hotkey never spams chat. */
     private static void feedback(Minecraft mc, String text) {
         if (mc != null && mc.gui != null) {
             McCompat.systemMessage(mc,
@@ -77,7 +73,6 @@ public final class SkyAhHotkey {
         }
     }
 
-    /** Names of other key bindings on the same key or button. */
     static List<Component> conflicts(Minecraft mc, KeyMapping key) {
         List<Component> out = new ArrayList<>();
         if (mc == null || mc.options == null || key == null || key.isUnbound()) {

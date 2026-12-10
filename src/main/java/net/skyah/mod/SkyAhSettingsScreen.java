@@ -37,21 +37,32 @@ public class SkyAhSettingsScreen extends SkyAhScreen {
                 .withStyle(ChatFormatting.AQUA));
         text(X, lay.msg(), () -> msg.isEmpty() ? null : Component.literal(msg).withStyle(ok ? ChatFormatting.GREEN : ChatFormatting.RED));
         if (activate) {
-            button(X, lay.activate(), W, Component.literal(SkyAhKey.isInactive() ? "Activate key on skyah.net/api"
-                    : "Renew key on skyah.net/api").withStyle(ChatFormatting.YELLOW), SkyAhKey.activateTip(),
+            button(X, lay.activate(), W, Component.literal(SkyAhKey.isInactive() ? "Activate key on skyah.net/mod"
+                    : "Renew key on skyah.net/mod").withStyle(ChatFormatting.YELLOW), SkyAhKey.activateTip(),
                     b -> SkyAhKey.openWebsite(this));
         }
         Component paste = cfg.hasKey() ? Component.literal("Paste a new key")
                 : Component.literal("Paste key").withStyle(ChatFormatting.YELLOW);
         button(X, lay.paste(), W, paste, "Reads your key from the clipboard, saves it and connects. Copy it on"
-                + " skyah.net/api first.", b -> pasteKey(cfg));
+                + " skyah.net/mod first.", b -> pasteKey(cfg));
         if (!activate) {
-            button(X, lay.website(), W, cfg.hasKey() ? "Open skyah.net/api" : "Get a free key on skyah.net/api",
+            button(X, lay.website(), W, cfg.hasKey() ? "Open skyah.net/mod" : "Get a free key on skyah.net/mod",
                     "Your key, your purchases and the guide on the website.",
                     b -> ConfirmLinkScreen.confirmLinkNow(this, URI.create(cfg.hasKey() ? SkyAhConfigScreen.WEBSITE
                             : SkyAhKey.ACTIVATE_URL)));
         }
         para(X, lay.hint(), W, hint);
+        toggle(X, lay.options(), half(), "Telemetry",
+                "Opt-in (off by default). Sends deal delivery latency (server + client time) to skyah.net only when the server requests it.",
+                () -> cfg.latencyTelemetry, v -> {
+                    cfg.latencyTelemetry = v;
+                    if (!v) {
+                        SkyAhLatency.clearTelemetry();
+                    }
+                });
+        toggle(right(), lay.options(), half(), "Debug mode",
+                "Off by default. Shows combined deal latency (server + client time) on opened deals.",
+                () -> cfg.debugMode, v -> cfg.debugMode = v);
         button(X, lay.last(), half(), "Panels...", "Move, resize or hide the panels SkyAH draws, like the deal"
                 + " panel at an auction. Same as /skyah panels.", b -> open(new SkyAhPanelsScreen(this)));
         button(right(), lay.last(), half(), "Done", null, b -> onClose());
@@ -75,7 +86,7 @@ public class SkyAhSettingsScreen extends SkyAhScreen {
             SkyAhMod.SOCKET.restart();
         } else {
             ok = false;
-            msg = "No SkyAH key in your clipboard. Copy it on skyah.net/api first.";
+            msg = "No SkyAH key in your clipboard. Copy it on skyah.net/mod first.";
             SkyAhLog.add("paste key: clipboard holds no key (" + typed.length() + " chars)");
         }
         this.rebuildWidgets();

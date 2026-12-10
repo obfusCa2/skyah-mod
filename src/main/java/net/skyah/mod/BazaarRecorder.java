@@ -14,16 +14,6 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Bazaar tracking state and queue, free of game classes so it can be tested.
- *
- *  OFF: records nothing (the default). ON: the server sent the switch on the
- *  current connection; events are recorded and sent in batches. HOLD: the
- *  connection dropped while ON; events wait in the queue until the next
- *  connection sends the switch again. A new connection without the switch, a
- *  stopped socket or a long time offline turns it OFF and empties the queue.
- *
- *  Only reads what the game shows. Nothing is clicked, sent to the game or
- *  changed. */
 final class BazaarRecorder {
     enum State { OFF, ON, HOLD }
 
@@ -43,6 +33,8 @@ final class BazaarRecorder {
     private static final Pattern FORMAT = Pattern.compile("§.?");
     private static final Pattern LINES = Pattern.compile("\\R");
     private static final Pattern PROFILE = Pattern.compile("^Profile ID: ([0-9a-fA-F-]{32,36})$");
+    private static final Pattern NPC_SELL = Pattern.compile("^You sold .+ for [0-9,]+(?:\\.[0-9]+)? Coins?!$");
+    private static final Pattern NPC_BUYBACK = Pattern.compile("^You bought back .+ for [0-9,]+(?:\\.[0-9]+)? Coins?!$");
 
     private final Gson gson = new GsonBuilder().disableHtmlEscaping().create();
     private final String session;
@@ -62,7 +54,6 @@ final class BazaarRecorder {
         this.log = log;
     }
 
-    /** Text without formatting codes. */
     static String plain(String text) {
         return text == null ? "" : FORMAT.matcher(text).replaceAll("");
     }
@@ -71,14 +62,12 @@ final class BazaarRecorder {
         return text.length() <= max ? text : text.substring(0, max);
     }
 
-    /** The bazaar lines of one chat message: lines that start with "[Bazaar] "
-     *  (a player's message starts with a rank or name, never with that) and the
-     *  "Profile ID: " line. */
     static List<String> chatLines(String text) {
         List<String> out = new ArrayList<>();
         for (String line : LINES.split(plain(text))) {
             line = line.stripTrailing();
-            if (line.startsWith("[Bazaar] ") || PROFILE.matcher(line).matches()) {
+            if (line.startsWith("[Bazaar] ") || PROFILE.matcher(line).matches()
+                    || NPC_SELL.matcher(line).matches() || NPC_BUYBACK.matcher(line).matches()) {
                 out.add(cut(line, LINE_MAX));
             }
         }
@@ -97,7 +86,6 @@ final class BazaarRecorder {
         return queue.size();
     }
 
-    /** The server switched tracking on for this connection. */
     synchronized void serverOn() {
         State was = state;
         state = State.ON;
@@ -155,7 +143,6 @@ final class BazaarRecorder {
         return ev;
     }
 
-    /** One chat message; returns the lines recorded. */
     synchronized List<String> chat(String text, long now, long purse) {
         if (state == State.OFF || text == null) {
             return List.of();
@@ -173,7 +160,6 @@ final class BazaarRecorder {
         return lines;
     }
 
-    /** One settled menu: slots as maps with i, id, name, count and lore. */
     synchronized boolean menu(String title, List<Map<String, Object>> slots, long t, long purse) {
         if (state == State.OFF) {
             return false;
@@ -214,7 +200,6 @@ final class BazaarRecorder {
         }
     }
 
-    /** At most one batch every FLUSH_MS while ON. Returns the events sent. */
     synchronized int flush(long now, Predicate<String> send) {
         if (state != State.ON || queue.isEmpty() || now - lastFlush < FLUSH_MS) {
             return 0;

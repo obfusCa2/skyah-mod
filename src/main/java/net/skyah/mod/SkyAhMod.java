@@ -6,10 +6,11 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
@@ -17,32 +18,38 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
+import net.minecraft.resources.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class SkyAhMod implements ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("skyah");
-    public static final String VERSION = "0.3.3";
-    /** Build tag in the log, so a log shows which jar was running. */
-    public static final String BUILD = "gen24";
+    public static final String VERSION = "0.4.0";
+
+    public static final String BUILD = "release";
     public static SkyAhConfig CONFIG;
     public static FlipsSocket SOCKET;
-    /** Deal hotkey, unbound until the player picks a key (K menu or Controls). */
+
     public static KeyMapping OPEN_KEY;
-    /** The menu key (K by default), named in chat hints. */
+
+    public static KeyMapping GRAPH_KEY;
+
     public static KeyMapping MENU_KEY;
-    /** Newest released version as told by the server, or null. */
+
+    public static PurchaseBook BUYS = new PurchaseBook(null);
+
+    public static final SessionStats SESSION = new SessionStats();
+
     public static volatile String LATEST = null;
 
     private static final Gson GSON = new Gson();
@@ -54,12 +61,23 @@ public class SkyAhMod implements ClientModInitializer {
     private static long lastSettingsAt = 0L;
     private static int settingsTicks = 0;
 
+    private static volatile Screen pendingCommandScreen = null;
+
+    static void openNextTick(Screen screen) {
+        pendingCommandScreen = screen;
+    }
+
     @Override
     public void onInitializeClient() {
         CONFIG = SkyAhConfig.load();
+        BUYS = new PurchaseBook(FabricLoader.getInstance().getConfigDir().resolve("skyah-buys.json"));
+        BUYS.load();
         SOCKET = new FlipsSocket();
         SkyAhLog.add("skyah " + VERSION + " " + BUILD + " started (enabled=" + CONFIG.enabled
                 + (SkyAhHold.stamp().isEmpty() ? "" : ", test build " + SkyAhHold.stamp()) + ")");
+        if (CONFIG.valueTooltip) {
+            ValueTooltip.client().current();
+        }
         syncConnection();
         KeyMapping menuKey = MENU_KEY = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.skyah.menu", keyboardType(), InputConstants.KEY_K,
@@ -67,7 +85,24 @@ public class SkyAhMod implements ClientModInitializer {
         OPEN_KEY = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.skyah.open_deal", keyboardType(), InputConstants.UNKNOWN.getValue(),
                 KeyMapping.Category.MISC));
+        GRAPH_KEY = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.skyah.bazaar_graph", keyboardType(), InputConstants.KEY_G,
+                KeyMapping.Category.MISC));
+        ItemTooltipCallback.EVENT.register((stack, tooltipContext, tooltipType, lines) -> {
+            boolean valueShown = ValueTooltip.append(stack, lines, CONFIG != null && CONFIG.priceTooltips);
+            PriceTooltips.append(stack, lines, valueShown);
+            SkyAhMarketOverlay.appendTooltip(stack, lines);
+        });
+        HudElementRegistry.addLast(
+                Identifier.fromNamespaceAndPath("skyah", "session_hud"),
+                (g, delta) -> SkyAhSessionHud.draw(g));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            Screen queued = pendingCommandScreen;
+            if (queued != null) {
+                pendingCommandScreen = null;
+                client.setScreenAndShow(queued);
+            }
+            ValueMissReporter.tick();
             while (menuKey.consumeClick()) {
                 client.setScreenAndShow(new SkyAhConfigScreen());
             }
@@ -76,37 +111,77 @@ public class SkyAhMod implements ClientModInitializer {
                     SkyAhHotkey.openNext(client);
                 }
             }
+            while (GRAPH_KEY.consumeClick()) {
+            }
             SkyAhHold.poll(client);
             SkyAhPurse.tick(client);
             SkyAhOpenTracker.tick();
             SkyAhBazaarRecorder.tick(client);
             SkyAhListings.tick(client);
-            if (++settingsTicks % 100 == 0) {
+            if (++settingsTicks % 20 == 0) {
+                PriceCache.tick(CONFIG, GRAPH_KEY != null && !GRAPH_KEY.isUnbound());
+                SkyAhLatency.tick(System.currentTimeMillis(), CONFIG != null && CONFIG.latencyTelemetry, SOCKET);
+            }
+            if (settingsTicks % 100 == 0) {
                 sendSettings(false);
             }
             SkyAhKey.tick(client);
         });
-        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+
+        ClientReceiveMessageEvents.ALLOW_GAME.register((message, overlay) -> {
             if (!overlay) {
-                String text = message.getString();
-                maybePurchase(text);
-                SkyAhBazaarRecorder.chat(text);
-                SkyAhListings.chat(Minecraft.getInstance(), text);
+                try {
+                    String text = message.getString();
+                    if (AhSensor.selfListing(text)) {
+                        BinOverlayScreen.noteSelfListing();
+                    }
+                    maybePurchase(text);
+                    SkyAhBazaarRecorder.chat(text);
+                    SkyAhListings.chat(Minecraft.getInstance(), text);
+                    SkyAhRelistPanel.chat(text);
+                } catch (RuntimeException e) {
+                    SkyAhLog.add("chat read error: " + e.getClass().getSimpleName());
+                }
             }
+            return true;
         });
         ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
+            ServerMenu.seen(screen);
+            if (BinOverlayScreen.maybeOpen(client, screen)) {
+                return;
+            }
+            SkyAhRelistPanel.screenOpened(screen);
+            SkyAhMarketOverlay.screenOpened(screen);
+            SkyAhPanel.screenOpened(screen);
             McCompat.afterScreenDraw(screen, SkyAhPanel::draw);
+            McCompat.afterScreenDraw(screen, SkyAhRelistPanel::draw);
+            McCompat.afterScreenDraw(screen, (McCompat.SimpleScreenDraw) SkyAhMarketOverlay::draw);
+            McCompat.afterScreenDraw(screen, (McCompat.SimpleScreenDraw) (s, g) -> {
+                if (!BinOverlayScreen.maybeUpgrade(client, s)) {
+                    BedTimer.drawVanilla(s, g);
+                }
+            });
             SkyAhOpenTracker.screenInit(screen);
-            if (screen instanceof AbstractContainerScreen<?>) {
-                // Open measurement for BIN deals: checked every frame while tracked.
-                // Hold mode reads it right after, so a sold deal moves on within a frame.
+
+            boolean containerLike = screen instanceof AbstractContainerScreen<?>
+                    || screen instanceof BinOverlayScreen
+                    || ServerMenu.drawnOver(client, screen);
+            if (containerLike) {
                 McCompat.afterScreenDraw(screen, (s, g) -> {
                     SkyAhOpenTracker.frame(s);
                     SkyAhHold.poll(client);
                 });
-                ScreenEvents.remove(screen).register(SkyAhOpenTracker::removed);
-                // Key mappings do not fire while a menu is open; the AH is one.
+                ScreenEvents.remove(screen).register(s -> {
+                    BinOverlayScreen.screenRemoved(s);
+                    SkyAhOpenTracker.removed(s);
+                    SkyAhPanel.onScreenRemoved(s);
+                    SkyAhRelistPanel.onScreenRemoved(s);
+                });
+
                 ScreenKeyboardEvents.allowKeyPress(screen).register((s, e) -> {
+                    if (s instanceof AbstractContainerScreen<?> acs && BazaarHistoryScreen.handleKey(client, acs, e)) {
+                        return false;
+                    }
                     if (!SkyAhHotkey.matchesInMenu(OPEN_KEY, e)) {
                         return true;
                     }
@@ -116,6 +191,21 @@ public class SkyAhMod implements ClientModInitializer {
                     return false;
                 });
                 ScreenMouseEvents.allowMouseClick(screen).register((s, e) -> {
+                    if (SkyAhPanel.handleClick(client, s, e)) {
+                        return false;
+                    }
+                    if (SkyAhRelistPanel.handleClick(client, s, e)) {
+                        return false;
+                    }
+                    if (SkyAhPanel.onMouseClick(s, e.button(), e.x(), e.y())) {
+                        return false;
+                    }
+                    if (SkyAhRelistPanel.onMouseClick(s, e.button(), e.x(), e.y())) {
+                        return false;
+                    }
+                    if (s instanceof AbstractContainerScreen<?> acs && BazaarHistoryScreen.handleMouse(client, acs, e)) {
+                        return false;
+                    }
                     if (!SkyAhHotkey.matchesInMenu(OPEN_KEY, e)) {
                         return true;
                     }
@@ -124,17 +214,19 @@ public class SkyAhMod implements ClientModInitializer {
                     }
                     return false;
                 });
+                ScreenMouseEvents.allowMouseDrag(screen).register((s, e, dx, dy) ->
+                        !SkyAhPanel.onMouseDrag(s, e.button(), e.x(), e.y())
+                                && !SkyAhRelistPanel.onMouseDrag(s, e.button(), e.x(), e.y()));
+                ScreenMouseEvents.allowMouseRelease(screen).register((s, e) ->
+                        !SkyAhPanel.onMouseRelease(s, e.button())
+                                && !SkyAhRelistPanel.onMouseRelease(s, e.button()));
             }
         });
         registerCommands();
-        if (SkyAhConfig.fresh) {
-            // After the game loaded its key binds: a fresh install gets B as the deal hotkey.
-            ClientLifecycleEvents.CLIENT_STARTED.register(SkyAhMod::firstHotkey);
-        }
+
         LOGGER.info("SkyAH mod initialized (ws={}, enabled={})", FlipsSocket.connectUrl(), CONFIG.enabled);
     }
 
-    /** 26.3 renamed the enum constant KEYSYM -> KEYBOARD; accept both. */
     private static InputConstants.Type keyboardType() {
         try {
             return InputConstants.Type.valueOf("KEYBOARD");
@@ -143,14 +235,12 @@ public class SkyAhMod implements ClientModInitializer {
         }
     }
 
-    /** Your purchases on skyah.net/api: match Hypixel buy messages and send
-     *  them with the auction we recently displayed for that item, when we
-     *  have one. Nothing else from chat is used. */
     private static void maybePurchase(String text) {
         if (text == null || text.isEmpty()) {
             return;
         }
-        Matcher m = PURCHASE_RE.matcher(text.trim());
+        String plain = AhSensor.plain(text).trim();
+        Matcher m = PURCHASE_RE.matcher(plain);
         if (!m.find()) {
             return;
         }
@@ -161,23 +251,44 @@ public class SkyAhMod implements ClientModInitializer {
         } catch (NumberFormatException e) {
             return;
         }
-        String key = name + "|" + price;
         long now = System.currentTimeMillis();
-        if (key.equals(lastPurchaseKey) && now - lastPurchaseAt < 30_000L) {
+        PurchaseBook.Viewed viewed = BUYS.takeViewed(name, price, now);
+        String itemUuid = viewed != null ? viewed.itemUuid() : null;
+
+        String key = name + "|" + price + "|" + (itemUuid == null ? "" : itemUuid);
+        if (key.equals(lastPurchaseKey) && now - lastPurchaseAt < 1_500L) {
             return;
         }
         lastPurchaseKey = key;
         lastPurchaseAt = now;
-        String aid = FlipChat.lookupAuctionId(name);
-        // Exact path: if the user clicked a flip recently and the name roughly
-        // matches, we know the auction id for sure.
+        Flip matchedFlip = viewed != null && viewed.flip() != null ? viewed.flip() : null;
+        if (matchedFlip == null) {
+            matchedFlip = SkyAhPanel.findOpenedByNameAndPrice(name, price, now);
+        }
+        if (matchedFlip == null) {
+            matchedFlip = FlipChat.findByNameAndPrice(name, price, now, 15 * 60_000L);
+        }
+        String aid = matchedFlip != null ? matchedFlip.auctionId : FlipChat.lookupAuctionId(name);
+        if (matchedFlip == null && aid != null) {
+            matchedFlip = FlipChat.byAuctionId(aid);
+        }
+
         if (aid == null) {
             Flip pending = SkyAhPanel.pendingFlip();
             if (pending != null && pending.auctionId != null
                     && SkyAhPanel.normalized(pending.name).equals(SkyAhPanel.normalized(name))) {
                 aid = pending.auctionId;
+                matchedFlip = pending;
             }
         }
+        String eaId = viewed != null && viewed.eaId() != null ? viewed.eaId()
+                : (matchedFlip != null ? matchedFlip.eaId : null);
+        Long targetSell = matchedFlip != null ? matchedFlip.targetSellPrice : null;
+        Long floor = matchedFlip != null ? matchedFlip.floor : null;
+        String formatted = matchedFlip != null ? matchedFlip.nameFormatted : null;
+        BUYS.recordModBuy(itemUuid, eaId, name, formatted, price, targetSell, floor, aid, now);
+        SESSION.recordBuy(price, targetSell);
+
         Map<String, Object> evt = new LinkedHashMap<>();
         evt.put("type", "purchase");
         evt.put("name", name);
@@ -185,36 +296,22 @@ public class SkyAhMod implements ClientModInitializer {
         if (aid != null) {
             evt.put("auction_id", aid);
         }
+        if (itemUuid != null) {
+            evt.put("item_uuid", itemUuid);
+        }
+        if (eaId != null) {
+            evt.put("ea_id", eaId);
+        }
         boolean sent = SOCKET.send(GSON.toJson(evt));
-        SkyAhLog.add((sent ? "purchase sent: " : "purchase (offline): ") + name + " " + FlipChat.fmt(price));
+        SkyAhLog.add((sent ? "purchase sent: " : "purchase (offline): ") + name + " " + FlipChat.fmt(price)
+                + (itemUuid != null ? " [uuid]" : ""));
     }
 
-    /** Fresh install only (no config file at this start): binds the deal hotkey to B, unless it is bound
-     *  already or B is one of the other SkyAH keys. Existing installs keep theirs. */
-    private static void firstHotkey(Minecraft mc) {
-        List<String> own = new ArrayList<>();
-        if (MENU_KEY != null) {
-            own.add(MENU_KEY.saveString());
-        }
-        if (OPEN_KEY == null || !FirstStart.bindDefaultHotkey(true, OPEN_KEY.isUnbound(), own)) {
-            return;
-        }
-        OPEN_KEY.setKey(InputConstants.getKey(FirstStart.DEFAULT_HOTKEY));
-        KeyMapping.resetMapping();
-        if (mc.options != null) {
-            mc.options.save();
-        }
-        SkyAhLog.add("deal hotkey: " + OPEN_KEY.saveString() + " (first start)");
-    }
-
-    /** Deals in chat are on. The connection runs either way (with deals off on the free feed,
-     *  without deals): it also carries the market data. */
     static boolean connectionWanted() {
         SkyAhConfig cfg = CONFIG;
         return cfg != null && cfg.enabled;
     }
 
-    /** Starts the connection if it is not running. */
     static void syncConnection() {
         FlipsSocket s = SOCKET;
         if (s != null && !s.running()) {
@@ -222,7 +319,6 @@ public class SkyAhMod implements ClientModInitializer {
         }
     }
 
-    /** Deals in chat on or off (the menu switch, /skyah toggle and /skyah flip). */
     static void setDeals(boolean on) {
         CONFIG.enabled = on;
         CONFIG.save();
@@ -232,7 +328,6 @@ public class SkyAhMod implements ClientModInitializer {
         SkyAhLog.add("deals in chat " + (on ? "on" : "off"));
     }
 
-    /** {"type":"version","latest":"0.3.1"} from the server: shown in the K menu. */
     static void versionMessage(String json) {
         try {
             String v = com.google.gson.JsonParser.parseString(json).getAsJsonObject().get("latest").getAsString();
@@ -244,9 +339,6 @@ public class SkyAhMod implements ClientModInitializer {
         }
     }
 
-    /** Settings for usage stats: all of them on connect (force), then only
-     *  when something changed. Checked every 5 s, so changes made under
-     *  Options > Controls count too; at most one message per 6 s. */
     public static void sendSettings() {
         sendSettings(false);
     }
@@ -313,10 +405,21 @@ public class SkyAhMod implements ClientModInitializer {
         msg.put("soundName", CONFIG.soundName);
         msg.put("activeProfile", CONFIG.activeProfile);
         msg.put("profiles", CONFIG.profiles == null ? 0 : CONFIG.profiles.size());
+        msg.put("latencyTelemetry", CONFIG.latencyTelemetry);
+        msg.put("debugMode", CONFIG.debugMode);
+        msg.put("dealChart", CONFIG.dealChart);
+        msg.put("valueTooltip", CONFIG.valueTooltip);
+        msg.put("valueBreakdown", CONFIG.valueBreakdown);
+        msg.put("valueImproveReports", CONFIG.valueImproveReports);
+        msg.put("priceTooltips", CONFIG.priceTooltips);
+        msg.put("buyOverlay", CONFIG.buyOverlay);
+        msg.put("buyOverlayMode", CONFIG.effectiveBuyOverlayMode());
+        msg.put("relistPanel", CONFIG.relistPanel);
+        msg.put("undercutCheck", CONFIG.undercutCheck);
+        msg.put("sessionHud", CONFIG.sessionHud);
         return msg;
     }
 
-    /** Copy the whole in-memory log to the clipboard (chat is optional). */
     public static boolean copyLogs() {
         try {
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
@@ -335,8 +438,6 @@ public class SkyAhMod implements ClientModInitializer {
         }
     }
 
-    /** Logs go to chat instead of a custom screen: 26.3 moved the render
-     *  pipeline (GuiGraphicsExtractor), and chat is version-stable. */
     public static void printLogs() {
         java.util.List<String> lines = SkyAhLog.snapshot();
         int from = Math.max(0, lines.size() - 60);
@@ -362,7 +463,7 @@ public class SkyAhMod implements ClientModInitializer {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
                 dispatcher.register(ClientCommands.literal("skyah")
                         .executes(ctx -> {
-                            ctx.getSource().getClient().setScreenAndShow(new SkyAhConfigScreen());
+                            openNextTick(new SkyAhConfigScreen());
                             return 1;
                         })
                         .then(ClientCommands.literal("help").executes(ctx -> {
@@ -385,11 +486,33 @@ public class SkyAhMod implements ClientModInitializer {
                             return 1;
                         }))
                         .then(ClientCommands.literal("panels").executes(ctx -> {
-                            SkyAhPanelsScreen.open(ctx.getSource().getClient(), null);
+                            openNextTick(new SkyAhPanelsScreen(null));
                             return 1;
                         }))
+                        .then(ClientCommands.literal("value").executes(ctx -> {
+                            openNextTick(new SkyAhValueScreen(null));
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("tools").executes(ctx -> {
+                            openNextTick(new SkyAhToolsScreen(null));
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("buys").executes(ctx -> {
+                            openNextTick(new SkyAhBuysScreen(null));
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("history").executes(ctx -> {
+                            openNextTick(new SkyAhBuysScreen(null));
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("session")
+                                .then(ClientCommands.literal("reset").executes(ctx -> {
+                                    SESSION.reset();
+                                    ctx.getSource().sendFeedback(Component.literal("SkyAH: session counters reset"));
+                                    return 1;
+                                })))
                         .then(ClientCommands.literal("menu").executes(ctx -> {
-                            ctx.getSource().getClient().setScreenAndShow(new SkyAhConfigScreen());
+                            openNextTick(new SkyAhConfigScreen());
                             return 1;
                         }))
                         .then(ClientCommands.literal("logs").executes(ctx -> {
@@ -405,6 +528,37 @@ public class SkyAhMod implements ClientModInitializer {
                                             + " | rtt " + (SOCKET.rttMs >= 0 ? SOCKET.rttMs + "ms" : "?")));
                             return 1;
                         }))
+                        .then(ClientCommands.literal("debug").executes(ctx -> {
+                            CONFIG.debugMode = !CONFIG.debugMode;
+                            CONFIG.save();
+                            sendSettings();
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    "SkyAH: debug mode " + (CONFIG.debugMode ? "on" : "off")
+                                            + " (shows server + client deal latency on opened deals)"));
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("chart").executes(ctx -> {
+                            CONFIG.dealChart = !CONFIG.dealChart;
+                            CONFIG.save();
+                            sendSettings();
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    "SkyAH: deal base-item chart " + (CONFIG.dealChart ? "on" : "off")));
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("telemetry").executes(ctx -> {
+                            CONFIG.latencyTelemetry = !CONFIG.latencyTelemetry;
+                            if (!CONFIG.latencyTelemetry) {
+                                SkyAhLatency.clearTelemetry();
+                            }
+                            CONFIG.save();
+                            sendSettings();
+                            String state = !CONFIG.latencyTelemetry ? "opt-in"
+                                    : (SkyAhLatency.serverRequested() ? "opt-in, server active" : "opt-in, waiting for server");
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    "SkyAH: latency telemetry " + (CONFIG.latencyTelemetry ? "on" : "off")
+                                            + " (" + state + ")"));
+                            return 1;
+                        }))
                         .then(ClientCommands.literal("reconnect").executes(ctx -> {
                             SOCKET.restart();
                             ctx.getSource().sendFeedback(Component.literal("SkyAH: reconnecting"));
@@ -414,7 +568,6 @@ public class SkyAhMod implements ClientModInitializer {
                         .then(ClientCommands.literal("minprofit")
                                 .then(ClientCommands.argument("coins", StringArgumentType.greedyString())
                                         .executes(ctx -> {
-                                            // 2m, 500k, 1.5b or plain coins.
                                             long v = SkyAhNum.parseCoins(StringArgumentType.getString(ctx, "coins"), -1L);
                                             if (v < 0) {
                                                 ctx.getSource().sendFeedback(Component.literal(
@@ -431,11 +584,55 @@ public class SkyAhMod implements ClientModInitializer {
                         .then(ClientCommands.literal("url")
                                 .then(ClientCommands.argument("url", StringArgumentType.greedyString())
                                         .executes(ctx -> {
-                                            CONFIG.wsUrl = StringArgumentType.getString(ctx, "url");
+                                            String raw = StringArgumentType.getString(ctx, "url").trim();
+                                            String host = UrlGuard.extractHost(raw);
+                                            if (host == null) {
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "SkyAH: invalid WebSocket URL (must start with wss:// or ws://)")
+                                                        .withStyle(ChatFormatting.RED));
+                                                return 0;
+                                            }
+                                            if (!UrlGuard.isTrusted(raw)) {
+                                                String token = UrlGuard.arm(raw, System.currentTimeMillis());
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "SkyAH Warning: '" + host + "' is not a skyah.net server.")
+                                                        .withStyle(ChatFormatting.RED));
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "Connecting will send your API key header to that host. Blocked for your safety.")
+                                                        .withStyle(ChatFormatting.RED));
+                                                ctx.getSource().sendFeedback(Component.literal("[Confirm untrusted URL]")
+                                                        .withStyle(Style.EMPTY
+                                                                .withColor(ChatFormatting.YELLOW)
+                                                                .withBold(true)
+                                                                .withUnderlined(true)
+                                                                .withClickEvent(new ClickEvent.RunCommand(
+                                                                        "/skyah confirmurl " + token))));
+                                                return 1;
+                                            }
+                                            UrlGuard.clear();
+                                            CONFIG.wsUrl = raw;
                                             CONFIG.save();
                                             SOCKET.restart();
                                             ctx.getSource().sendFeedback(Component.literal(
                                                     "SkyAH: url set, reconnecting"));
+                                            return 1;
+                                        })))
+                        .then(ClientCommands.literal("confirmurl")
+                                .then(ClientCommands.argument("token", StringArgumentType.string())
+                                        .executes(ctx -> {
+                                            UrlGuard.Confirm res = UrlGuard.confirm(
+                                                    StringArgumentType.getString(ctx, "token"), System.currentTimeMillis());
+                                            if (res.url() == null) {
+                                                ctx.getSource().sendFeedback(Component.literal("SkyAH: " + res.error())
+                                                        .withStyle(ChatFormatting.RED));
+                                                return 0;
+                                            }
+                                            CONFIG.wsUrl = res.url();
+                                            CONFIG.save();
+                                            SOCKET.restart();
+                                            ctx.getSource().sendFeedback(Component.literal(
+                                                    "SkyAH: confirmed custom URL (" + UrlGuard.extractHost(res.url()) + "), reconnecting")
+                                                    .withStyle(ChatFormatting.YELLOW));
                                             return 1;
                                         })))
                         .then(ClientCommands.literal("view")
@@ -529,7 +726,6 @@ public class SkyAhMod implements ClientModInitializer {
                                             return 1;
                                         })))
                         .then(ClientCommands.literal("test").executes(ctx -> {
-                            // Example deals, shown even when the filters would hide them.
                             for (Flip f : FlipChat.samples()) {
                                 f.auctionId = "test";
                                 FlipChat.display(f, CONFIG);

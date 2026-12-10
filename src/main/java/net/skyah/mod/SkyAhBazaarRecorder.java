@@ -22,19 +22,13 @@ import java.util.regex.Pattern;
 public final class SkyAhBazaarRecorder {
     static final Set<String> MENUS = Set.of(
             "Confirm Buy Order", "Confirm Sell Offer", "Order options", "Your Bazaar Orders");
-    /** A menu counts once its slots stayed the same this long (they arrive after the screen opens). */
-    private static final long SETTLE_MS = 250L;
     private static final Pattern ITEM_ID = Pattern.compile("^[A-Za-z0-9_:;.\\-]{1,80}$");
 
     private static final BazaarRecorder REC = new BazaarRecorder(
             UUID.randomUUID().toString().replace("-", "").substring(0, 16), SkyAhLog::add);
 
+    private static final BazaarMenuWatch WATCH = new BazaarMenuWatch();
     private static Screen screen;
-    private static String title;
-    private static List<Map<String, Object>> slots;
-    private static String key;
-    private static String sentKey;
-    private static long changedAt;
 
     private SkyAhBazaarRecorder() {
     }
@@ -73,7 +67,7 @@ public final class SkyAhBazaarRecorder {
         REC.timers(now);
         if (!REC.recording()) {
             screen = null;
-            forget();
+            WATCH.forget();
             return;
         }
         try {
@@ -93,9 +87,8 @@ public final class SkyAhBazaarRecorder {
     private static void readMenu(Minecraft mc, long now) {
         Screen s = McCompat.screen(mc);
         if (s != screen) {
-            finish();
+            record(WATCH.close());
             screen = s;
-            forget();
         }
         if (!(s instanceof AbstractContainerScreen<?> cs)) {
             return;
@@ -104,43 +97,13 @@ public final class SkyAhBazaarRecorder {
         if (!MENUS.contains(t)) {
             return;
         }
-        List<Map<String, Object>> read = readSlots(cs);
-        String k = t + "|" + read;
-        if (!k.equals(key)) {
-            title = t;
-            slots = read;
-            key = k;
-            changedAt = now;
-            return;
-        }
-        if (now - changedAt >= SETTLE_MS && !k.equals(sentKey)) {
-            record();
-        }
+        record(WATCH.look(t, readSlots(cs), now));
     }
 
-    /** The screen closed or changed: keep its last state if it was not sent yet. */
-    private static void finish() {
-        if (key != null && !key.equals(sentKey)) {
-            record();
+    private static void record(BazaarMenuWatch.Shot shot) {
+        if (shot != null && REC.menu(shot.title(), shot.slots(), shot.at(), SkyAhPurse.get())) {
+            SkyAhLog.add("bazaar menu: " + shot.title() + " (" + shot.slots().size() + " items)");
         }
-    }
-
-    private static void record() {
-        sentKey = key;
-        if (slots == null || slots.isEmpty()) {
-            return;
-        }
-        if (REC.menu(title, slots, changedAt, SkyAhPurse.get())) {
-            SkyAhLog.add("bazaar menu: " + title + " (" + slots.size() + " items)");
-        }
-    }
-
-    private static void forget() {
-        title = null;
-        slots = null;
-        key = null;
-        sentKey = null;
-        changedAt = 0L;
     }
 
     /** The menu part of the screen (not your inventory), without filler panes. */

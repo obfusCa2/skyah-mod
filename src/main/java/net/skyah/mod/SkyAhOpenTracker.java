@@ -3,7 +3,7 @@ package net.skyah.mod;
 import com.google.gson.Gson;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
@@ -15,36 +15,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Measures what happens after you open a BIN deal (chat click or hotkey):
- *
- *  - recv_to_click_ms: deal arrived at the mod -> you clicked / pressed the key
- *  - click_to_open_ms: click -> the auction view shows its buy button
- *  - state: buy button at first sight: gold = "buyable", potato = "sold"
- *  - sold_after_ms: it was buyable and turned into a potato while open, that
- *    many ms after opening (someone else bought it first)
- *  - bed_ms: a brand new BIN listing shows a red bed instead of the buy button
- *    ("Can buy in: 14s"); that is a wait, not an unreadable view. The state is
- *    then the button that follows the bed, bed_ms how long the bed was shown.
- *
- *  Checked every rendered frame (a few ms resolution), only while one deal is
- *  being tracked. Auctions (bids) are skipped. One "open" message per deal,
- *  sent when the result is known or the view closes.
- *
- *  An auction view that shows no buy button we know for a while is reported
- *  once (title and item names only), at most 3 times per session. */
 public final class SkyAhOpenTracker {
     private static final Gson GSON = new Gson();
     private static final long OPEN_TIMEOUT_MS = 15_000L;
-    /** Wait this long after the view closed for the next screen (confirm?). */
+
     private static final long CLOSE_GRACE_MS = 300L;
-    /** Auction view on screen this long without a known buy button: unreadable. */
+
     private static final long UNREADABLE_MS = 1_500L;
     private static final int UNREADABLE_MAX = 3;
-    /** The buy lock of a new listing is 20 s; a bed shown much longer is something else. */
+
     private static final long BED_MAX_MS = 30_000L;
-    /** A deal sent with its buy time is waited for at most this long after the click. */
+
     private static final long LOCK_WAIT_MAX_MS = 30_000L;
-    /** "Can buy in" is read from the lore at most this often. */
+
     private static final long LOCK_READ_MS = 250L;
     private static final long UNREADABLE_GAP_MS = 10 * 60_000L;
     private static int unreadableSent = 0;
@@ -61,11 +44,11 @@ public final class SkyAhOpenTracker {
     private static String buyItem;
     private static String buyName;
     private static int buySlot = -1;
-    /** The screen that was open when the deal was requested (never reported). */
+
     private static Screen openBefore;
     private static long viewSeenAt;
     private static boolean unreadable;
-    /** Red bed: first seen, when it turned into a buy button, and the lock end read from the lore. */
+
     private static long bedSeenAt;
     private static long bedEndAt;
     private static long bedUntil;
@@ -74,12 +57,12 @@ public final class SkyAhOpenTracker {
     private SkyAhOpenTracker() {
     }
 
-    /** A deal is being opened. Starts a measurement for BIN deals. */
     public static synchronized void requested(Flip f, String how) {
         if (flip != null && screen != null) {
             send(closedAt > 0 ? "closed" : "replaced");
         }
         reset();
+        BinOverlayScreen.noteDealOpened();
         SkyAhHold.requested(f);
         if (f == null || !FlipChat.isBin(f) || f.auctionId == null || f.auctionId.isBlank()
                 || "test".equals(f.auctionId)) {
@@ -91,9 +74,13 @@ public final class SkyAhOpenTracker {
         openBefore = McCompat.screen(Minecraft.getInstance());
     }
 
-    /** Every rendered frame of a container screen. */
     public static synchronized void frame(Screen s) {
-        if (flip == null || !(s instanceof AbstractContainerScreen<?> cs)) {
+        if (flip == null) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        AbstractContainerMenu menu = ServerMenu.of(mc, s);
+        if (menu == null) {
             return;
         }
         long now = System.currentTimeMillis();
@@ -103,22 +90,23 @@ public final class SkyAhOpenTracker {
                 reset();
                 return;
             }
-            // Hypixel: "BIN Auction View"; the item must be the deal we opened.
-            String title = s.getTitle().getString();
+
+            String title = ServerMenu.title(mc, s);
             if (!title.contains("Auction View")) {
+                if (ServerMenu.drawnOver(mc, s) && now - clickAt > UNREADABLE_MS && ServerMenu.firstOfKind(s)) {
+                    reportScreen(menu, title, s, now);
+                }
                 return;
             }
-            boolean item = SkyAhPanel.showsItem(cs, flip.name);
-            String first = item ? scan(cs, flip.name, now) : null;
+            boolean item = SkyAhPanel.showsItem(menu, flip.name);
+            String first = item ? scan(menu, flip.name, now) : null;
             if (first == null) {
-                // Buy button not sent yet, or one we do not know. A view that was
-                // already open stays when the auction is gone: not unreadable.
                 if (s != openBefore) {
                     if (viewSeenAt == 0L) {
                         viewSeenAt = now;
                     } else if (!unreadable && now > unreadableAfter(flip, viewSeenAt, clickAt)) {
                         unreadable = true;
-                        reportUnreadable(cs, title, item);
+                        reportUnreadable(menu, title, item, s);
                         SkyAhHold.unreadable(flip);
                     }
                 }
@@ -146,9 +134,8 @@ public final class SkyAhOpenTracker {
         if (s != screen || soldAt > 0) {
             return;
         }
-        String seen = scan(cs, flip.name, now);
+        String seen = scan(menu, flip.name, now);
         if ("wait".equals(state)) {
-            // Waiting on the bed: the buy button (or a potato) follows it.
             if ("buyable".equals(seen) || "sold".equals(seen)) {
                 state = seen;
                 bedEndAt = now;
@@ -178,14 +165,12 @@ public final class SkyAhOpenTracker {
         }
     }
 
-    /** Next screen after the view closed: the confirm screen means you clicked buy. */
     public static synchronized void screenInit(Screen s) {
         if (flip == null || closedAt == 0 || s == screen) {
             return;
         }
-        String title = s.getTitle().getString();
+        String title = ServerMenu.title(Minecraft.getInstance(), s);
         if (title.contains("Auction View")) {
-            // The server re-opened the view (e.g. after the sale): keep watching it.
             screen = s;
             closedAt = 0L;
             return;
@@ -199,9 +184,6 @@ public final class SkyAhOpenTracker {
         }
     }
 
-    /** When an auction view without a known button counts as unreadable: after
-     *  UNREADABLE_MS, and for a deal sent with its buy time not before that
-     *  time (at most LOCK_WAIT_MAX_MS after the click). */
     static long unreadableAfter(Flip f, long viewSeen, long click) {
         long after = viewSeen + UNREADABLE_MS;
         long lockEnd = f == null || !f.preApi ? 0L : f.buyableAtLocal();
@@ -211,15 +193,11 @@ public final class SkyAhOpenTracker {
         return after;
     }
 
-    /** Ms until the deal can be bought: from the "Can buy in" lore while its
-     *  view shows the bed, else from the buy time the server sent. -1 when it
-     *  is not locked (or nothing is known). */
     static synchronized long lockLeftMs(Flip f, long now) {
         if (f == null) {
             return -1L;
         }
         if (f == flip && state != null) {
-            // The open view is read: it decides.
             if (!"wait".equals(state)) {
                 return -1L;
             }
@@ -232,17 +210,14 @@ public final class SkyAhOpenTracker {
         return f.locked(now) ? f.buyableAtLocal() - now : -1L;
     }
 
-    /** The view of this deal shows the bed right now. */
     static synchronized boolean onBed(Flip f) {
         return f != null && f == flip && "wait".equals(state);
     }
 
-    /** "buyable" (gold), "sold" (potato), "wait" (red bed: new listing, not
-     *  buyable yet) or null (no buy button yet). Fills buyItem/Name/Slot. */
-    private static String scan(AbstractContainerScreen<?> cs, String dealName, long now) {
+    private static String scan(AbstractContainerMenu menu, String dealName, long now) {
         String deal = SkyAhPanel.normalized(dealName);
-        List<Slot> slots = cs.getMenu().slots;
-        // The last 36 slots are the player's own inventory.
+        List<Slot> slots = menu.slots;
+
         int n = slots.size() > 36 ? slots.size() - 36 : slots.size();
         for (int i = 0; i < n; i++) {
             ItemStack stack = slots.get(i).getItem();
@@ -250,7 +225,7 @@ public final class SkyAhOpenTracker {
                 continue;
             }
             if (!deal.isEmpty() && deal.equals(SkyAhPanel.normalized(stack.getHoverName().getString()))) {
-                continue; // the auctioned item itself (it may be gold or a potato)
+                continue;
             }
             Item item = stack.getItem();
             String id = String.valueOf(BuiltInRegistries.ITEM.getKey(item));
@@ -275,7 +250,6 @@ public final class SkyAhOpenTracker {
         return null;
     }
 
-    /** "Can buy in: 14s" from the menu's lore: the end of the buy lock on this clock. */
     private static void readLock(List<Slot> slots, int n, long now) {
         if (now - lockReadAt < LOCK_READ_MS) {
             return;
@@ -295,16 +269,26 @@ public final class SkyAhOpenTracker {
         }
     }
 
-    /** Title and the distinct item names in the menu (no panes), so a changed
-     *  auction view can be fixed. Small and rare: see UNREADABLE_MAX. */
-    private static void reportUnreadable(AbstractContainerScreen<?> cs, String title, boolean itemShown) {
+    private static void reportUnreadable(AbstractContainerMenu menu, String title, boolean itemShown, Screen s) {
         long now = System.currentTimeMillis();
         SkyAhLog.add("open: no known buy button for " + flip.name + " ('" + title + "')");
         if (unreadableSent >= UNREADABLE_MAX || (unreadableAt > 0 && now - unreadableAt < UNREADABLE_GAP_MS)) {
             return;
         }
+        sendUnreadable(menu, title, itemShown, s, now);
+    }
+
+    private static void reportScreen(AbstractContainerMenu menu, String title, Screen s, long now) {
+        SkyAhLog.add("open: screen of another mod over the menu: " + s.getClass().getName() + " ('" + title + "')");
+        if (unreadableSent >= UNREADABLE_MAX) {
+            return;
+        }
+        sendUnreadable(menu, title, SkyAhPanel.showsItem(menu, flip.name), s, now);
+    }
+
+    private static void sendUnreadable(AbstractContainerMenu menu, String title, boolean itemShown, Screen s, long now) {
         List<String> items = new ArrayList<>();
-        List<Slot> slots = cs.getMenu().slots;
+        List<Slot> slots = menu.slots;
         int n = slots.size() > 36 ? slots.size() - 36 : slots.size();
         for (int i = 0; i < n && items.size() < 12; i++) {
             ItemStack stack = slots.get(i).getItem();
@@ -328,6 +312,7 @@ public final class SkyAhOpenTracker {
         msg.put("item_shown", itemShown);
         msg.put("items", items);
         msg.put("waited_ms", now - clickAt);
+        msg.put("screen", s == null ? "" : s.getClass().getName());
         FlipsSocket socket = SkyAhMod.SOCKET;
         if (socket != null && socket.send(GSON.toJson(msg))) {
             unreadableSent++;

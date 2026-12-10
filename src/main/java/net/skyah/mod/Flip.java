@@ -46,6 +46,8 @@ public class Flip {
     public transient long shownAt;
     /** When the frame arrived at the mod (epoch ms). */
     public transient long receivedAt;
+    /** Measured delivery latency for this live flip (transient, null for replays/tests). */
+    public transient SkyAhLatency.Measure latency;
     public transient boolean opened;
 
     public static class Timing {

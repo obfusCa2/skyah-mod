@@ -32,8 +32,8 @@ class HomeProblemsTest {
         assertEquals(HomeProblems.MAX, shown.size());
         assertEquals(HomeProblems.Fix.WEBSITE, shown.get(0).fix());
         assertEquals(HomeProblems.Fix.FILTERS, shown.get(1).fix());
-        assertEquals(HomeProblems.Fix.HOTKEY_DEFAULT, shown.get(2).fix());
-        assertEquals("No deal hotkey yet: click to use B", shown.get(2).text());
+        assertEquals(HomeProblems.Fix.HOTKEY_PICK, shown.get(2).fix());
+        assertEquals("No deal hotkey yet: click to pick one", shown.get(2).text());
     }
 
     @Test

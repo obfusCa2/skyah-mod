@@ -10,13 +10,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** /skyah help and the item list commands (/skyah bl add|remove|list, /skyah wl ...). The list editing
- *  works on the same comma separated lists as the menu's item lists. */
 final class SkyAhCommands {
     private SkyAhCommands() {
     }
 
-    /** The lines of /skyah help. */
     static List<String> help() {
         List<String> out = new ArrayList<>();
         out.add("SkyAH commands:");
@@ -27,12 +24,16 @@ final class SkyAhCommands {
         out.add("/skyah bl add <item>  never show this item (bl remove, bl list)");
         out.add("/skyah wl add <item>  only show these items (wl remove, wl list)");
         out.add("/skyah test  two example deals in chat");
+        out.add("/skyah value  local item value tooltips, breakdown and table status");
+        out.add("/skyah tools  buy overlay, relist, undercut check, HUD, tooltips, graphs");
+        out.add("/skyah buys  recent tracked AH buys with target sell prices and live LBINs");
         out.add("/skyah panels  move, resize or hide the panels on screen");
+        out.add("/skyah session reset  reset session HUD counters");
+        out.add("/skyah debug, /skyah telemetry, /skyah chart  deal latency / telemetry / base chart");
         out.add("/skyah status, /skyah reconnect, /skyah logs copy");
         return out;
     }
 
-    /** The entries of a comma separated list, trimmed, empty ones left out. */
     static List<String> entries(String list) {
         List<String> out = new ArrayList<>();
         if (list != null) {
@@ -45,7 +46,6 @@ final class SkyAhCommands {
         return out;
     }
 
-    /** The list with the item added (unchanged when it is there already, case ignored). */
     static String add(String list, String item) {
         List<String> e = entries(list);
         String it = item == null ? "" : item.strip();
@@ -56,7 +56,6 @@ final class SkyAhCommands {
         return String.join(", ", e);
     }
 
-    /** The list without the item (case ignored). */
     static String remove(String list, String item) {
         List<String> e = entries(list);
         int i = indexOf(e, item == null ? "" : item.strip());
@@ -76,7 +75,6 @@ final class SkyAhCommands {
         return -1;
     }
 
-    /** /skyah bl|blacklist|wl|whitelist [list] | add <item> | remove <item>. never: the "never" list. */
     static LiteralArgumentBuilder<FabricClientCommandSource> listCommand(String name, boolean never) {
         String title = never ? "Never items" : "Only items";
         return ClientCommands.literal(name)

@@ -14,19 +14,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 
-/** Renders one flip as a clickable chat line. The settings preview uses the
- *  same builder, so the preview always matches what chat shows. */
 public class FlipChat {
-    /** Recently shown flips (name -> [auction_id, shown_at_ms]) so a purchase
-     *  chat message can be matched back to the auction we displayed. */
     private static final LinkedHashMap<String, Object[]> RECENT = new LinkedHashMap<>();
-    /** Full flips by auction id so the click command can open the side panel. */
+
     private static final LinkedHashMap<String, Flip> BY_ID = new LinkedHashMap<>();
-    /** Every deal received this session (live and catch-up, shown or not),
-     *  oldest first: the base for "your filters keep X of the last N deals". */
+
     private static final LinkedHashMap<String, Flip> RECEIVED = new LinkedHashMap<>();
     private static final int RECEIVED_MAX = 300;
-    /** Deals shown in chat, newest first, for the deal hotkey. */
+
     private static final java.util.ArrayDeque<Flip> SHOWN = new java.util.ArrayDeque<>();
 
     private static synchronized void shown(Flip flip) {
@@ -38,7 +33,6 @@ public class FlipChat {
         }
     }
 
-    /** Newest shown deal not opened yet and younger than maxAgeMs, or null. */
     public static synchronized Flip nextToOpen(long maxAgeMs) {
         long now = System.currentTimeMillis();
         for (Flip f : SHOWN) {
@@ -52,7 +46,6 @@ public class FlipChat {
         return null;
     }
 
-    /** Shown deals younger than maxAgeMs, newest first (a copy). */
     public static synchronized List<Flip> shownSince(long maxAgeMs) {
         long now = System.currentTimeMillis();
         List<Flip> out = new ArrayList<>();
@@ -74,12 +67,42 @@ public class FlipChat {
         if (flip == null || flip.auctionId == null) {
             return;
         }
+        BY_ID.remove(flip.auctionId);
         BY_ID.put(flip.auctionId, flip);
-        trim(BY_ID, 60);
+        trim(BY_ID, 120);
     }
 
     public static synchronized Flip byAuctionId(String id) {
         return id == null ? null : BY_ID.get(id);
+    }
+
+    public static synchronized Flip findByNameAndPrice(String name, long price, long now, long maxAgeMs) {
+        String want = SkyAhPanel.normalized(name);
+        if (want.isEmpty()) {
+            return null;
+        }
+        List<Flip> list = new ArrayList<>(BY_ID.values());
+        Flip nameHit = null;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            Flip f = list.get(i);
+            long ref = f.shownAt > 0L ? f.shownAt : f.receivedAt;
+            if (ref > 0L && now - ref > maxAgeMs) {
+                continue;
+            }
+            String got = SkyAhPanel.normalized(f.name);
+            boolean match = want.equals(got)
+                    || (want.length() >= 6 && got.length() >= 6 && (want.contains(got) || got.contains(want)));
+            if (!match) {
+                continue;
+            }
+            if (price > 0L && f.price == price) {
+                return f;
+            }
+            if (nameHit == null) {
+                nameHit = f;
+            }
+        }
+        return nameHit;
     }
 
     public static synchronized void remember(String name, String auctionId) {
@@ -111,7 +134,6 @@ public class FlipChat {
         trim(RECEIVED, RECEIVED_MAX);
     }
 
-    /** {kept, total} over the received deals for the given settings. */
     public static synchronized int[] coverage(SkyAhConfig cfg) {
         int kept = 0;
         for (Flip f : RECEIVED.values()) {
@@ -130,8 +152,6 @@ public class FlipChat {
         }
     }
 
-    /** The profit that filters, colors and the chat line use: safe profit
-     *  (sold at min(target, floor), fees included) when enabled and known. */
     public static long profitOf(Flip flip, SkyAhConfig cfg) {
         if (cfg.useRealProfit && flip.realProfit != null) {
             return flip.realProfit;
@@ -163,7 +183,7 @@ public class FlipChat {
         if (cap > 0 && flip.price > cap) {
             return false;
         }
-        // Unknown sell time never hides a deal.
+
         if (cfg.maxSellTimeS > 0 && flip.sellTimeS != null && flip.sellTimeS > cfg.maxSellTimeS) {
             return false;
         }
@@ -180,7 +200,6 @@ public class FlipChat {
         return bin || cfg.showAuctions;
     }
 
-    /** Max price after the purse limit; 0 = no limit. Unknown purse = no purse limit. */
     public static long effectiveMaxPrice(SkyAhConfig cfg) {
         long cap = cfg.maxPrice;
         if (cfg.maxPriceFromPurse) {
@@ -201,17 +220,16 @@ public class FlipChat {
 
     private static long lastSoundAt = 0L;
 
-    /** Puts the line into chat without checking filters (/skyah test). */
     public static void display(Flip flip, SkyAhConfig cfg) {
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.gui != null) {
             McCompat.systemMessage(mc, line(flip, cfg), false);
         }
         SkyAhStats.shown();
-        // No sound or alert for catch-up deals (minutes old).
+
         boolean live = flip.replay == null || !flip.replay;
         long profit = profitOf(flip, cfg);
-        // At most one sound per 500 ms.
+
         if (live && cfg.sound && profit >= cfg.soundMinProfit
                 && System.currentTimeMillis() - lastSoundAt > 500L) {
             lastSoundAt = System.currentTimeMillis();
@@ -225,8 +243,6 @@ public class FlipChat {
         shown(flip);
     }
 
-    /** One chat line in the chosen style (see DealLine): the profit, the item and the parts switched on
-     *  in the settings. */
     public static MutableComponent line(Flip flip, SkyAhConfig cfg) {
         long profit = profitOf(flip, cfg);
         double pct = pctOf(flip, profit);
@@ -261,7 +277,6 @@ public class FlipChat {
         return msg;
     }
 
-    /** Hover text: every number behind the line. */
     public static Component details(Flip flip, SkyAhConfig cfg) {
         MutableComponent t = Component.empty().append(title(flip));
         row(t, "Buy", fmt(flip.price) + (isBin(flip) ? " (BIN)" : " (auction, you bid)"), ChatFormatting.WHITE);
@@ -332,8 +347,6 @@ public class FlipChat {
                 : Component.literal(flip.name != null ? flip.name : "?");
     }
 
-    /** Two example deals for the settings preview: a plain BIN, and an
-     *  auction whose floor undercuts the sell target. */
     public static List<Flip> samples() {
         List<Flip> out = new ArrayList<>();
         Flip a = new Flip();
@@ -373,7 +386,6 @@ public class FlipChat {
         return out;
     }
 
-    /** Whitelist/blacklist: comma separated ea_id or name fragments. */
     static boolean matchesList(String list, Flip flip) {
         if (list == null || list.isBlank()) {
             return false;
@@ -389,7 +401,6 @@ public class FlipChat {
         return false;
     }
 
-    /** First matching rule colors the profit; no match = green. */
     public static ChatFormatting ruleColor(SkyAhConfig cfg, long profit, double pct) {
         if (cfg.colorRules != null) {
             for (ColorRule rule : cfg.colorRules) {
@@ -415,7 +426,6 @@ public class FlipChat {
         }
     }
 
-    /** Turns a §-formatted string (name_formatted) into styled components. */
     public static Component parseLegacy(String text) {
         MutableComponent root = Component.empty();
         ChatFormatting fmt = null;
@@ -459,7 +469,6 @@ public class FlipChat {
         return String.format(Locale.ROOT, "%.0f%%", pct);
     }
 
-    /** Sales per day: 158, 31, 6.3, 0.6. */
     public static String rate(double perDay) {
         if (perDay >= 10) {
             return String.format(Locale.ROOT, "%.0f", perDay);
@@ -468,7 +477,6 @@ public class FlipChat {
         return s.endsWith(".0") ? s.substring(0, s.length() - 2) : s;
     }
 
-    /** Seconds as 45s, 12m, 2.5h, 3d. */
     public static String duration(long seconds) {
         if (seconds < 60) {
             return Math.max(0, seconds) + "s";
@@ -483,7 +491,6 @@ public class FlipChat {
         return Math.round(seconds / 86_400.0) + "d";
     }
 
-    /** Short coin amount, 3 significant digits: 950k, 3.23M, 22.4M, 540M, 1.25B. */
     public static String fmt(long coins) {
         if (coins < 0) {
             return "-" + fmt(-coins);

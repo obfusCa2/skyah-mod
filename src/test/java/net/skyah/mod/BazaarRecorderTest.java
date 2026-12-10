@@ -46,6 +46,12 @@ class BazaarRecorderTest {
         assertEquals(List.of("Profile ID: 0123456789abcdef0123456789abcdef", "[Bazaar] Claiming orders..."),
                 BazaarRecorder.chatLines("Profile ID: 0123456789abcdef0123456789abcdef\n[Bazaar] Claiming orders...\nother"));
         assertEquals(List.of(), BazaarRecorder.chatLines("Profile ID: not an id"));
+        assertEquals(List.of("You sold Enchanted Diamond x64 for 81,920 Coins!"),
+                BazaarRecorder.chatLines("§aYou sold §9Enchanted Diamond §8x64 §afor §681,920 Coins§a!"));
+        assertEquals(List.of("You bought back Enchanted Diamond x64 for 81,920 Coins!"),
+                BazaarRecorder.chatLines("You bought back Enchanted Diamond x64 for 81,920 Coins!"));
+        assertEquals(List.of(),
+                BazaarRecorder.chatLines("[MVP+] Someone: You sold Enchanted Diamond x64 for 81,920 Coins!"));
         assertEquals(BazaarRecorder.LINE_MAX, BazaarRecorder.chatLines("[Bazaar] " + "x".repeat(900)).get(0).length());
     }
 
@@ -77,7 +83,7 @@ class BazaarRecorderTest {
         assertEquals(-1L, ev.get(0).getAsJsonObject().get("purse").getAsLong());
 
         r.chat("[Bazaar] Claiming order...", T0 + 11_000, 5);
-        assertEquals(0, r.flush(T0 + 11_000, this::send));   // within FLUSH_MS
+        assertEquals(0, r.flush(T0 + 11_000, this::send));
         assertEquals(1, r.flush(T0 + 13_100, this::send));
     }
 
@@ -133,7 +139,7 @@ class BazaarRecorderTest {
         assertEquals(BazaarRecorder.State.HOLD, r.state());
         r.chat("[Bazaar] Claiming order...", T0 + 1, 5);
         assertEquals(1, r.queued());
-        assertEquals(0, r.flush(T0 + 10_000, this::send));   // not sent while offline
+        assertEquals(0, r.flush(T0 + 10_000, this::send));
 
         r.connected(T0 + 20_000);
         r.timers(T0 + 20_000 + BazaarRecorder.ON_WAIT_MS - 1);
@@ -199,7 +205,7 @@ class BazaarRecorderTest {
         assertEquals("Your Bazaar Orders", first.get("title").getAsString());
         assertEquals("ENCHANTED_COAL", first.getAsJsonArray("slots").get(0).getAsJsonObject().get("id").getAsString());
         assertFalse(first.has("cut"));
-        if (ev.size() == 1) {   // the cut snapshot went into the next frame
+        if (ev.size() == 1) {
             r.flush(T0 + 20_000, this::send);
             ev = events(sent.get(1));
         }

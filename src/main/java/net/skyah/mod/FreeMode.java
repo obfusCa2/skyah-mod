@@ -21,6 +21,17 @@ final class FreeMode {
     private FreeMode() {
     }
 
+    /** True when this url has a free-feed counterpart (the standard keyed path). */
+    static boolean hasFreeTwin(String url) {
+        if (url == null) {
+            return false;
+        }
+        String u = url.trim();
+        int q = u.indexOf('?');
+        String path = q >= 0 ? u.substring(0, q) : u;
+        return path.endsWith(KEYED_PATH);
+    }
+
     /** The url to connect to: the configured one for the keyed feed, else its free twin
      *  (with deals in chat off: "deals=off", the server then sends no deals). */
     static String feedUrl(String url, boolean keyed, boolean dealsOff) {

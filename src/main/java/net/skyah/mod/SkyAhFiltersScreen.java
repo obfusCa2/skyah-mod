@@ -19,7 +19,7 @@ public class SkyAhFiltersScreen extends SkyAhScreen {
     private static final long[] PCT_STEPS = {0, 5, 10, 15, 20, 30, 50};
     /** Max price steps; the second one is "my purse". */
     private static final long[] PRICE_STEPS = {0L, -1L, 10_000_000L, 50_000_000L, 100_000_000L, 500_000_000L, 1_000_000_000L};
-    private static final long[] SELL_WITHIN = {0L, 86_400L, 21_600L, 7_200L, 1_800L};
+    private static final long[] SELL_WITHIN = {0L, 1_800L, 7_200L, 21_600L, 86_400L};
     private static final boolean[][] DEAL_TYPES = {{true, true}, {true, false}, {false, true}};
     private Button priceBtn;
 
